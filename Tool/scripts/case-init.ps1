@@ -103,10 +103,6 @@ if (-not [string]::IsNullOrWhiteSpace($NetworkProfile) -and
 $workRoot = Join-Path $projectRoot 'work'
 $caseRoot = Join-Path $workRoot $CaseName
 $dirs = @('evidence', 'notes', 'report')
-New-Item -ItemType Directory -Force -Path $caseRoot | Out-Null
-foreach ($d in $dirs) {
-    New-Item -ItemType Directory -Force -Path (Join-Path $caseRoot $d) | Out-Null
-}
 
 # Resolve auth / network / assets
 # Priority: explicit -AuthStatus (only if bound) > -AuthGranted > pending.
@@ -332,9 +328,24 @@ $workitems = @"
 "@
 
 $utf8 = New-Object System.Text.UTF8Encoding $true
-[System.IO.File]::WriteAllText((Join-Path $caseRoot 'scope.md'), $scope, $utf8)
-[System.IO.File]::WriteAllText((Join-Path $caseRoot 'timeline.md'), $timeline, $utf8)
-[System.IO.File]::WriteAllText((Join-Path $caseRoot 'workitems.md'), $workitems, $utf8)
+
+# Reject an existing entry before staging. Directory.Move publishes the complete
+# case and fails if another process claims the target name in the meantime.
+New-Item -ItemType Directory -Force -Path $workRoot | Out-Null
+$existingCase = Get-Item -LiteralPath $caseRoot -Force -ErrorAction SilentlyContinue
+if ($null -ne $existingCase) {
+    throw "Case path already exists (file, directory, or link): $caseRoot"
+}
+
+$stageRoot = Join-Path $workRoot ('.case-init-' + [guid]::NewGuid().ToString('N'))
+try {
+    [void][System.IO.Directory]::CreateDirectory($stageRoot)
+    foreach ($d in $dirs) {
+        [void][System.IO.Directory]::CreateDirectory((Join-Path $stageRoot $d))
+    }
+    [System.IO.File]::WriteAllText((Join-Path $stageRoot 'scope.md'), $scope, $utf8)
+    [System.IO.File]::WriteAllText((Join-Path $stageRoot 'timeline.md'), $timeline, $utf8)
+    [System.IO.File]::WriteAllText((Join-Path $stageRoot 'workitems.md'), $workitems, $utf8)
 
 $readmeNext = if ($ready) {
     @"
@@ -363,7 +374,13 @@ $readme = @"
 
 $readmeNext
 "@
-[System.IO.File]::WriteAllText((Join-Path $caseRoot 'README.md'), $readme, $utf8)
+[System.IO.File]::WriteAllText((Join-Path $stageRoot 'README.md'), $readme, $utf8)
+    [System.IO.Directory]::Move($stageRoot, $caseRoot)
+} finally {
+    if ([System.IO.Directory]::Exists($stageRoot)) {
+        Remove-Item -LiteralPath $stageRoot -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
 
 Write-Host ("CASE -> {0}" -f $caseRoot) -ForegroundColor Green
 Write-Host ("PROJECT -> {0}" -f $projectRoot)
