@@ -104,7 +104,9 @@ Ok "DSH_HOME: $LabDsh"
 # ---------------------------------------------------------------- 2. 快照（部署前）
 Step '2/6  拍 pi agent 指纹快照（部署前）'
 $before = Join-Path $LabDir 'pi-agent-before.json'
+$global:LASTEXITCODE = 2
 & $py (Join-Path $ScriptDir 'pi-agent-snapshot.py') snapshot $before 2>&1 | ForEach-Object { Write-Host "    $_" -ForegroundColor DarkGray }
+if ($global:LASTEXITCODE -ne 0) { Fail2 '部署前快照无法验证；停止，不使用遗留快照'; exit 2 }
 
 # ---------------------------------------------------------------- 3. 自举 profile
 Step '3/6  让 DSH 自举 profile'
@@ -136,10 +138,15 @@ else { Step '5/6  端到端验证（已跳过 -SkipVerify）' }
 # ---------------------------------------------------------------- 6. 漂移比对
 Step '6/6  pi agent 漂移比对'
 $after = Join-Path $LabDir 'pi-agent-after.json'
-& $py (Join-Path $ScriptDir 'pi-agent-snapshot.py') snapshot $after 2>&1 | Out-Null
+$global:LASTEXITCODE = 2
+& $py (Join-Path $ScriptDir 'pi-agent-snapshot.py') snapshot $after 2>&1 |
+    ForEach-Object { Write-Host "    $_" -ForegroundColor DarkGray }
+if ($global:LASTEXITCODE -ne 0) { Fail2 '部署后快照无法验证；停止，不使用遗留快照'; exit 2 }
+$global:LASTEXITCODE = 2
 & $py (Join-Path $ScriptDir 'pi-agent-snapshot.py') diff $before $after 2>&1 |
     ForEach-Object { Write-Host "    $_" -ForegroundColor DarkGray }
-$drift = $LASTEXITCODE
+$drift = $global:LASTEXITCODE
+if ($drift -ne 0 -and $drift -ne 1) { Fail2 '快照无法比较，不能判定漂移或零改动'; exit 2 }
 
 # ---------------------------------------------------------------- 汇总
 Write-Host "`n================================================================================" -ForegroundColor Cyan
