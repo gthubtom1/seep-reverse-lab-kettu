@@ -53,7 +53,7 @@
    - 再次 `list_mcp_servers` / `check_mcp_server`，确认状态为 connected（工具数以实际为准）。
    - 服务名固定为：`seep`、`seep-ida`、`seep-js-reverse`、`seep-playwright`（某个服务未就绪时文件里会少一个键，跳过即可）。配置只含 command/args，不含任何密钥；不要写进 Pi 的 `mcp.json`。
 
-4. **Bot 入口**：本安装脚本只完成 Pi/Kettu 文件部署；Bot 的创建与 ROLE 文案另按确认后的版本用 Kettu 官方方式创建（选择 Pi agent）。创建后在新 Bot 会话验收：
+4. **Bot 入口**：本安装脚本只完成 Pi/Kettu 文件部署；按 Kettu 官方方式（`create_bot` 或 UI）创建一个 Pi agent 的 Bot，名称建议 `SEEP 逆向专家（原版）`、handle 建议 `seep-orig`，`roleMarkdown` 使用本仓库 `setup/kettu-bot/bot-role.md` 的全文。创建后在新 Bot 会话验收：
    - 发一条以 `lab:` 开头的任务，确认 SEEP 纪律被注入并开始按流程工作；
    - 发一条不带 `lab:` 的普通消息，确认不会自动进入 SEEP；
    - 能看到/搜索到 `softseep` 等共享技能与 SEEP MCP 工具。
