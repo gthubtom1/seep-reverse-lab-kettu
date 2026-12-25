@@ -1,0 +1,28 @@
+{
+  "name": "pi-cmd-guard",
+  "version": "2.2.0",
+  "description": "Pi Coding Agent 命令守卫：超时预算、保守的简单命令检查、可选 GUI 拦截、直接 SSH 调用参数补齐与 /stall 运行报告",
+  "main": "cmd-guard.ts",
+  "scripts": {
+    "test": "node smoke-cmd-guard.mjs"
+  },
+  "keywords": [
+    "pi",
+    "pi-coding-agent",
+    "extension",
+    "cmd-guard",
+    "timeout",
+    "stall-detection",
+    "gui-block",
+    "doc-driven"
+  ],
+  "license": "MIT",
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": ">=1.0.0"
+  },
+  "pi": {
+    "extensions": [
+      "./cmd-guard.ts"
+    ]
+  }
+}

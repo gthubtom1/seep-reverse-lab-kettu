@@ -1,0 +1,396 @@
+﻿#Requires -Version 5.1
+<#
+  Seep Reverse Lab — Kettu Bot（上游最小路线）安装脚本
+
+  只新增安装流程；部署内容：
+    1. Pi Agent 层：上游 prompts（seep-system.md / AGENTS.md）+ extensions + cmd-guard；
+       不修改 Pi 的 mcp.json / settings.json，不把技能写进 ~/.pi/agent/skills。
+    2. Kettu 层：上游 Tool/skill -> ~/.agents/skills（Kettu 共享技能）；
+       生成 Kettu 官方 add_mcp_server 配置 state/kettu-mcp-add.json。
+    3. 防卡死：安装 cmd-guard（SEEP 放宽预算），并把命令超时约定追加到已安装 AGENTS.md。
+
+  上游文件全部只读；以后同步原作者只需 git fetch upstream + git merge upstream/main。
+#>
+[CmdletBinding()]
+param(
+    [string]$AgentDir = (Join-Path $env:USERPROFILE '.pi\agent'),
+    [string]$SharedSkillsDir = (Join-Path $env:USERPROFILE '.agents\skills'),
+    [string]$StateRoot = '',
+    [string]$Python = '',
+    [string]$IdaRoot = '',
+    [switch]$SkipDeps,
+    [switch]$SkipSkills,
+    [switch]$SkipIda
+)
+
+$ErrorActionPreference = 'Stop'
+
+function Write-Ok([string]$Message) { Write-Host "    [OK] $Message" -ForegroundColor Green }
+function Write-Warn([string]$Message) { Write-Host "    [!!] $Message" -ForegroundColor Yellow }
+function Write-Info([string]$Message) { Write-Host "    [..] $Message" -ForegroundColor DarkGray }
+function Write-Step([string]$Message) { Write-Host "`n>>> $Message" -ForegroundColor Cyan }
+
+$Repo = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
+$ToolDir = Join-Path $Repo 'Tool'
+$PromptDir = Join-Path $ToolDir 'prompts'
+if ([string]::IsNullOrWhiteSpace($StateRoot)) {
+    if ($env:LOCALAPPDATA) { $StateRoot = Join-Path $env:LOCALAPPDATA 'Seep\KettuBot\upstream-route' }
+    else { $StateRoot = Join-Path $env:USERPROFILE '.seep-kettu-upstream-route' }
+}
+$StateDir = Join-Path $StateRoot 'state'
+$BackupRoot = Join-Path $StateRoot 'backups'
+New-Item -ItemType Directory -Path $StateDir, $BackupRoot -Force | Out-Null
+$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+
+foreach ($required in @(
+        (Join-Path $PromptDir 'SYSTEM.md'),
+        (Join-Path $PromptDir 'AGENTS.md'),
+        (Join-Path $ToolDir 'skill'),
+        (Join-Path $ToolDir 'mcp\seep_mcp_server.py'))) {
+    if (-not (Test-Path -LiteralPath $required)) {
+        throw "这不是完整的 SEEP 仓库：缺少 $required。请确认在 setup/kettu-bot 下运行安装脚本。"
+    }
+}
+
+function Test-PythonVersion([string]$Candidate) {
+    if ([string]::IsNullOrWhiteSpace($Candidate)) { return $false }
+    if (-not (Test-Path -LiteralPath $Candidate -PathType Leaf)) { return $false }
+    try {
+        $ver = (& $Candidate --version 2>&1 | Out-String).Trim()
+        return ($LASTEXITCODE -eq 0 -and $ver -match '^Python \d+\.\d+')
+    } catch { return $false }
+}
+
+function Test-PythonImportMcp([string]$Candidate) {
+    if (-not (Test-PythonVersion $Candidate)) { return $false }
+    try {
+        & $Candidate -c 'import mcp' *> $null
+        return ($LASTEXITCODE -eq 0)
+    } catch { return $false }
+}
+
+function Find-UsablePython {
+    $candidates = New-Object System.Collections.Generic.List[string]
+    $add = {
+        param([string]$Value)
+        if ([string]::IsNullOrWhiteSpace($Value)) { return }
+        $v = $Value.Trim().Trim('"').Trim("'")
+        if (-not $candidates.Contains($v)) { [void]$candidates.Add($v) }
+    }
+    & $add $Python
+    & $add $env:SEEP_PYTHON
+    & $add (Join-Path $AgentDir 'seep-venv\Scripts\python.exe')
+    & $add (Join-Path $AgentDir 'seep-venv/bin/python')
+    $onPath = Get-Command python -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($onPath) { & $add $onPath.Source }
+    $pyLauncher = Get-Command py -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($pyLauncher) {
+        try {
+            $found = & $pyLauncher.Source -3 -c 'import sys;print(sys.executable)' 2>$null
+            if ($LASTEXITCODE -eq 0 -and $found) { & $add ([string]($found | Select-Object -Last 1)) }
+        } catch { }
+    }
+    foreach ($p in @(
+            'C:\Program Files\Python312\python.exe',
+            'C:\Program Files\Python311\python.exe',
+            'C:\Program Files\Python310\python.exe',
+            'D:\EXE\python\python.exe')) {
+        & $add $p
+    }
+    foreach ($c in $candidates) {
+        if (Test-PythonVersion $c) { return $c }
+    }
+    return $null
+}
+
+function Resolve-KettuPython {
+    if (-not [string]::IsNullOrWhiteSpace($Python)) {
+        if (-not (Test-PythonVersion $Python)) {
+            throw "指定的 Python 不可用：$Python。请装 Python 3.11+ 或换解释器。"
+        }
+        $base = $Python
+    } else {
+        $base = Find-UsablePython
+        if (-not $base) { throw '未找到可用的 Python 3.11+。请先安装 Python 并加入 PATH，或设置 SEEP_PYTHON，或传入 -Python。' }
+    }
+
+    if (Test-PythonImportMcp $base) { return $base }
+    if ($SkipDeps) {
+        Write-Warn "Python 缺少 mcp 依赖，且已指定 -SkipDeps：seep MCP 配置将跳过。"
+        return $null
+    }
+
+    Write-Step '安装 Python 协议依赖（调用上游 setup/install-python.ps1）'
+    $savedPy = $env:SEEP_PYTHON
+    $savedAgent = $env:SEEP_AGENT_DIR
+    try {
+        $env:SEEP_PYTHON = $base
+        $env:SEEP_AGENT_DIR = $AgentDir
+        & (Join-Path (Join-Path $Repo 'setup') 'install-python.ps1')
+        if ($LASTEXITCODE -ne 0) { Write-Warn "上游 install-python.ps1 返回码 $LASTEXITCODE" }
+    } finally {
+        $env:SEEP_PYTHON = $savedPy
+        $env:SEEP_AGENT_DIR = $savedAgent
+    }
+    if (Test-PythonImportMcp $base) { return $base }
+    throw "Python 仍不能 import mcp：$base。请手动运行 setup\install-python.ps1 后重试。"
+}
+
+function Expand-ZipToParent([string]$ZipPath, [string]$ParentDir, [string]$MarkerDir, [string]$Label) {
+    if (Test-Path -LiteralPath $MarkerDir) { Write-Info "$Label 依赖已存在，跳过解压"; return }
+    if (-not (Test-Path -LiteralPath $ZipPath)) { Write-Warn "$Label 缺少离线包：$ZipPath"; return }
+    if (-not (Test-Path -LiteralPath $ParentDir)) { New-Item -ItemType Directory -Path $ParentDir -Force | Out-Null }
+    Write-Info "解压 $Label（Expand-Archive，首次可能较慢）..."
+    Expand-Archive -Path $ZipPath -DestinationPath $ParentDir -Force
+}
+
+function Ensure-Dependencies {
+    $safeDir = Join-Path $ToolDir 'mcp\Tool\safe'
+    Expand-ZipToParent (Join-Path $safeDir 'js-reverse-mcp\node_modules.zip') (Join-Path $safeDir 'js-reverse-mcp') (Join-Path $safeDir 'js-reverse-mcp\node_modules') 'js-reverse-mcp'
+    Expand-ZipToParent (Join-Path $safeDir 'playwright-mcp\node_modules.zip') (Join-Path $safeDir 'playwright-mcp') (Join-Path $safeDir 'playwright-mcp\node_modules') 'playwright-mcp'
+    Expand-ZipToParent (Join-Path $safeDir 'ida-pro-mcp\venv.zip') (Join-Path $safeDir 'ida-pro-mcp') (Join-Path $safeDir 'ida-pro-mcp\.venv') 'ida-pro-mcp venv'
+
+    $jsDir = Join-Path $safeDir 'js-reverse-mcp'
+    $jsIndex = Join-Path $jsDir 'build\src\index.js'
+    if (-not (Test-Path -LiteralPath $jsIndex) -and (Test-Path -LiteralPath (Join-Path $jsDir 'node_modules'))) {
+        $npm = Get-Command npm.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $npm) { $npm = Get-Command npm -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 }
+        if ($npm) {
+            Write-Step '构建 js-reverse-mcp（npm run build）'
+            Push-Location $jsDir
+            try { & $npm.Source run build 2>&1 | ForEach-Object { Write-Info "$_" } } finally { Pop-Location }
+            if (-not (Test-Path -LiteralPath $jsIndex)) { Write-Warn 'js-reverse-mcp 构建后未找到 build\src\index.js' }
+        } else {
+            Write-Warn '未找到 npm，无法构建 js-reverse-mcp（可稍后手动 npm run build）'
+        }
+    }
+}
+
+function Backup-PiItem([string]$RelativePath, [string]$BackupDir, [ref]$Created) {
+    $src = Join-Path $AgentDir $RelativePath
+    if (-not (Test-Path -LiteralPath $src)) { return }
+    if (-not $Created.Value) {
+        New-Item -ItemType Directory -Path $BackupDir -Force | Out-Null
+        $Created.Value = $true
+    }
+    $dst = Join-Path $BackupDir $RelativePath
+    $parent = Split-Path -Parent $dst
+    if ($parent -and -not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
+    Copy-Item -LiteralPath $src -Destination $dst -Recurse -Force
+}
+
+function Install-PiLayer {
+    Write-Step '部署 Pi 提示词、扩展与 cmd-guard'
+    New-Item -ItemType Directory -Path $AgentDir, (Join-Path $AgentDir 'extensions') -Force | Out-Null
+    $piBackup = Join-Path $AgentDir ("backup-kettu-bot-" + $stamp)
+    $created = $false
+    foreach ($rel in @('AGENTS.md', 'seep-system.md', 'SYSTEM.md', 'extensions\security-audit-interceptor.ts', 'extensions\load-system-prompt.ts', 'extensions\cmd-guard')) {
+        Backup-PiItem $rel $piBackup ([ref]$created)
+    }
+    if ($created) { Write-Ok "已备份原有 Pi 文件 -> $piBackup" }
+
+    Copy-Item -LiteralPath (Join-Path $PromptDir 'SYSTEM.md') -Destination (Join-Path $AgentDir 'seep-system.md') -Force
+    Copy-Item -LiteralPath (Join-Path $PromptDir 'AGENTS.md') -Destination (Join-Path $AgentDir 'AGENTS.md') -Force
+    $oldSystem = Join-Path $AgentDir 'SYSTEM.md'
+    if (Test-Path -LiteralPath $oldSystem) { Remove-Item -LiteralPath $oldSystem -Force }
+    $srcExtDir = Join-Path $PromptDir 'extensions'
+    foreach ($f in (Get-ChildItem -LiteralPath $srcExtDir -Filter '*.ts')) {
+        Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $AgentDir ('extensions\' + $f.Name)) -Force
+    }
+    Write-Ok 'prompts: seep-system.md / AGENTS.md'
+    Write-Ok 'extensions: security-audit-interceptor.ts / load-system-prompt.ts'
+
+    $guardSrc = Join-Path $PSScriptRoot 'pi-extensions\cmd-guard'
+    $guardDst = Join-Path $AgentDir 'extensions\cmd-guard'
+    if (Test-Path -LiteralPath $guardDst) { Remove-Item -LiteralPath $guardDst -Recurse -Force }
+    New-Item -ItemType Directory -Path $guardDst -Force | Out-Null
+    Copy-Item -Path (Join-Path $guardSrc '*') -Destination $guardDst -Recurse -Force
+    Write-Ok 'cmd-guard -> extensions\cmd-guard'
+
+    $agentsPath = Join-Path $AgentDir 'AGENTS.md'
+    $agents = [IO.File]::ReadAllText($agentsPath, [Text.Encoding]::UTF8)
+    if ($agents -notmatch 'seep-kettu-timeout') {
+        $timeoutNote = @'
+
+<!-- seep-kettu-timeout -->
+## 本机命令执行约定（命令超时）
+
+普通任务与 SEEP 任务都适用。不写 `timeout` 时命令可能无限等待，把整个会话卡住。
+
+- 可能长跑或耗时不可预估的命令，显式写 `timeout`（秒），不依赖缺省值。
+- 全盘或跨目录的 `find` / `grep -r` / `-Recurse`：先限定路径与深度，`timeout` 控制在 120–300 秒。
+- 启动 GUI、交互程序或常驻进程：以后台方式启动并立即返回，`timeout` 30–60 秒，不在前台等窗口。
+- 命中超时按“范围过大”处理：缩小路径或深度后重试一次，并在记录里写明，不原样重跑。
+- cmd-guard 已随本安装流程安装，按命令类型补 60/900/3600/300 秒预算、上限 4 小时；显式预算优先。
+'@
+        [IO.File]::WriteAllText($agentsPath, ($agents.TrimEnd() + "`n" + $timeoutNote + "`n"), (New-Object Text.UTF8Encoding $false))
+    }
+
+    $systemPath = Join-Path $AgentDir 'seep-system.md'
+    $systemText = [IO.File]::ReadAllText($systemPath, [Text.Encoding]::UTF8)
+    if ($systemText -notmatch 'seep-kettu-install') {
+        $info = @"
+
+<!-- seep-kettu-install -->
+## 本机安装信息（Kettu Bot · 上游最小路线）
+- SEEP 仓库根目录：$Repo
+- Kettu 共享技能目录：$SharedSkillsDir
+- 手册里的 ``Tool/...``、``MANUAL/...`` 相对路径以上面的仓库根目录解析；``references/...`` 相对对应技能文件所在目录解析。
+- 本机命令超时由 Pi 扩展 cmd-guard 兜底；较长的命令仍应自己写 timeout（见 AGENTS.md 末尾约定）。
+"@
+        [IO.File]::WriteAllText($systemPath, ($systemText.TrimEnd() + "`n" + $info + "`n"), (New-Object Text.UTF8Encoding $false))
+    }
+}
+
+function Install-SharedSkills {
+    if ($SkipSkills) { Write-Info '已指定 -SkipSkills，跳过共享技能'; return $null }
+    Write-Step '部署 Kettu 共享技能'
+    $helper = Join-Path $PSScriptRoot 'install_shared_skills.py'
+    $manifest = Join-Path $StateDir 'shared-skills-manifest.json'
+    $backup = Join-Path $BackupRoot 'shared-skills'
+    & $script:KettuPython -I -B $helper --source (Join-Path $ToolDir 'skill') --target $SharedSkillsDir --manifest $manifest --backup-root $backup | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw '共享技能安装失败' }
+    Write-Ok "共享技能 -> $SharedSkillsDir"
+    return $manifest
+}
+
+function Install-KettuMcpConfigs {
+    Write-Step '生成 Kettu MCP 配置'
+    $services = [ordered]@{}
+    $seepServer = Join-Path $ToolDir 'mcp\seep_mcp_server.py'
+    if ($script:KettuPython -and (Test-Path -LiteralPath $seepServer)) {
+        $services['seep'] = [ordered]@{ command = $script:KettuPython; args = @($seepServer) }
+    }
+
+    $nodeCmd = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    $nodeExe = if ($nodeCmd) { (Resolve-Path -LiteralPath $nodeCmd.Source).Path } else { $null }
+    if (-not $nodeExe) { Write-Warn '未找到 Node，js-reverse / playwright MCP 配置跳过' }
+
+    $jsDir = Join-Path $ToolDir 'mcp\Tool\safe\js-reverse-mcp'
+    $jsIndex = Join-Path $jsDir 'build\src\index.js'
+    if ($nodeExe -and (Test-Path -LiteralPath $jsIndex)) {
+        $services['seep-js-reverse'] = [ordered]@{ command = $nodeExe; args = @($jsIndex, '--isolated') }
+    } else {
+        Write-Warn 'js-reverse-mcp 未就绪（缺 build\src\index.js 或 Node），跳过 seep-js-reverse；可运行 npm run build 后重跑本脚本。'
+    }
+
+    $pwDir = Join-Path $ToolDir 'mcp\Tool\safe\playwright-mcp'
+    $pwCli = Join-Path $pwDir 'cli.js'
+    $pwNm = Join-Path $pwDir 'node_modules'
+    if ($nodeExe -and (Test-Path -LiteralPath $pwCli) -and (Test-Path -LiteralPath $pwNm)) {
+        $services['seep-playwright'] = [ordered]@{ command = $nodeExe; args = @($pwCli, '--browser', 'chrome', '--headless', '--isolated') }
+    } else {
+        Write-Warn 'playwright-mcp 未就绪（缺 cli.js/node_modules 或 Node），跳过 seep-playwright'
+    }
+
+    if (-not $SkipIda) {
+        $idaRoot = if (-not [string]::IsNullOrWhiteSpace($IdaRoot)) { $IdaRoot } else { $env:SEEP_IDA_ROOT }
+        if (-not [string]::IsNullOrWhiteSpace($idaRoot) -and (Test-Path -LiteralPath (Join-Path $idaRoot 'ida.exe'))) {
+            $tmpAgent = Join-Path $env:TEMP ("seep-kettu-ida-" + [guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $tmpAgent -Force | Out-Null
+            $savedAgent = $env:SEEP_AGENT_DIR
+            try {
+                $env:SEEP_AGENT_DIR = $tmpAgent
+                $tmpMcp = Join-Path $tmpAgent 'mcp.json'
+                [IO.File]::WriteAllText($tmpMcp, '{"mcpServers":{}}', (New-Object Text.UTF8Encoding $false))
+                Write-Info "检测到 IDA：$idaRoot，生成 IDA MCP 配置..."
+                & (Join-Path (Join-Path $Repo 'setup') 'install-ida.ps1') -IdaRoot $idaRoot 2>&1 | ForEach-Object { Write-Info "$_" }
+                if (Test-Path -LiteralPath $tmpMcp) {
+                    $m = [IO.File]::ReadAllText($tmpMcp, [Text.Encoding]::UTF8) | ConvertFrom-Json
+                    if ($m.mcpServers -and $m.mcpServers.ida -and $m.mcpServers.ida.command) {
+                        $idaCmd = ([string]$m.mcpServers.ida.command).Replace('/', '\')
+                        $services['seep-ida'] = [ordered]@{ command = $idaCmd; args = @($m.mcpServers.ida.args) }
+                    }
+                }
+            } catch {
+                Write-Warn "IDA MCP 配置生成失败：$($_.Exception.Message)"
+            } finally {
+                $env:SEEP_AGENT_DIR = $savedAgent
+                Remove-Item -LiteralPath $tmpAgent -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        } else {
+            Write-Info '未检测到 IDA（SEEP_IDA_ROOT / -IdaRoot 未设置或目录无 ida.exe），跳过 seep-ida'
+        }
+    }
+
+    $addMcp = [ordered]@{}
+    foreach ($name in $services.Keys) {
+        $servers = [ordered]@{}
+        $servers[$name] = [ordered]@{ command = $services[$name].command; args = @($services[$name].args) }
+        $cfg = ConvertTo-Json -InputObject ([ordered]@{ mcpServers = $servers }) -Depth 10 -Compress
+        $addMcp[$name] = $cfg
+    }
+    $addMcpPath = Join-Path $StateDir 'kettu-mcp-add.json'
+    [IO.File]::WriteAllText($addMcpPath, (ConvertTo-Json -InputObject $addMcp -Depth 10), (New-Object Text.UTF8Encoding $false))
+    Write-Ok "Kettu MCP 配置 -> $addMcpPath（服务：$($services.Keys -join ', ')）"
+    return $addMcpPath
+}
+
+Write-Host @'
+================================================================
+  SEEP Reverse Lab — Kettu Bot 安装（上游最小路线）
+  只新增安装流程；原作者文件全部保持原样。
+================================================================
+'@ -ForegroundColor White
+
+Write-Step '解析 Python/Node 与依赖'
+$script:KettuPython = Resolve-KettuPython
+if ($script:KettuPython) { Write-Ok "Python: $script:KettuPython" }
+$nodeCmd = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($nodeCmd) { Write-Ok "Node: $($nodeCmd.Source)" }
+if (-not $SkipDeps) { Ensure-Dependencies } else { Write-Info '已指定 -SkipDeps，跳过离线包解压与 js-reverse 构建' }
+
+Install-PiLayer
+$manifest = Install-SharedSkills
+$addMcpPath = Install-KettuMcpConfigs
+
+$mcpNames = @()
+if (Test-Path -LiteralPath $addMcpPath) {
+    $mcpObj = [IO.File]::ReadAllText($addMcpPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
+    if ($mcpObj) { $mcpNames = @($mcpObj.PSObject.Properties.Name) }
+}
+
+$summary = [ordered]@{
+    route = 'kettu-bot-upstream-minimal'
+    repo_root = $Repo
+    agent_dir = $AgentDir
+    shared_skills_dir = $SharedSkillsDir
+    state_root = $StateRoot
+    python = $script:KettuPython
+    node = if ($nodeCmd) { $nodeCmd.Source } else { $null }
+    installed_at = (Get-Date).ToString('s')
+    mcp_add_file = $addMcpPath
+    shared_skills_manifest = $manifest
+}
+$summaryPath = Join-Path $StateDir 'install-summary.json'
+[IO.File]::WriteAllText($summaryPath, (ConvertTo-Json -InputObject $summary -Depth 10), (New-Object Text.UTF8Encoding $false))
+
+$nextSteps = @"
+# Kettu 登记清单（上游最小路线）
+
+安装脚本已完成 Pi 层与共享技能；请在 Kettu 里完成下面两步：
+
+1. 读取 ``$addMcpPath``：键是服务名，值是可传给 Kettu 官方 ``add_mcp_server`` 的 config 字符串。
+   先调用 ``mcp__kettu__list_mcp_servers`` 查看已有服务，再逐项调用：
+   ``mcp__kettu__add_mcp_server({name: "<服务名>", config: "<config 字符串>"})``。
+   服务名为：$($mcpNames -join '、')。
+   不要把这些服务写进 Pi 的 mcp.json。
+
+2. Bot 创建/角色（ROLE）另行确认；创建后新建 Bot 会话验收：
+   - 发送以 ``lab:`` 开头的消息，确认 SEEP 纪律被注入并按流程工作；
+   - 不带 ``lab:`` 的普通消息不应自动进入 SEEP；
+   - 可搜索到 seep 等 MCP 工具，Kettu 共享技能里能看到 softseep 等技能。
+
+3. 以后更新：在仓库根 ``git fetch upstream && git merge upstream/main``，再重跑：
+   ``powershell -ExecutionPolicy Bypass -File setup\kettu-bot\install-kettu-bot.ps1``
+"@
+$nextPath = Join-Path $StateDir 'kettu-next-steps.md'
+[IO.File]::WriteAllText($nextPath, $nextSteps, (New-Object Text.UTF8Encoding $false))
+
+Write-Host ''
+Write-Host '=== 安装完成 ===' -ForegroundColor Green
+Write-Host "Pi 提示词/扩展: $AgentDir"
+Write-Host "Kettu 共享技能: $SharedSkillsDir"
+Write-Host "MCP 登记配置:   $addMcpPath"
+Write-Host "后续清单:       $nextPath"
+Write-Host "安装摘要:       $summaryPath"
