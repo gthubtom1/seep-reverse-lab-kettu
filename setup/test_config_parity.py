@@ -1,137 +1,242 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""`generate-configs.py` 与 `generate-configs.ps1` 输出一致性测试
+"""Temporary-root regression: preview purity, body parity and idempotent writes.
 
-两份生成器各服务一个平台（Unix 走 .py，Windows 走 .ps1）。它们必须产出**逐字节相同**
-的两份配置，否则同一个仓库在不同平台生成的 DSH 补丁会出现差异，
-进而引发「我这台好用、他那台不好用」。
-
-做法：把两份生成器分别跑进两个临时根目录，比较两份产物。
-`cordis.generated.yml` 内嵌了工作台绝对路径，比较前先把各自的根目录替换成占位符。
-
-无 PowerShell（非 Windows 且无 pwsh）时 SKIP，不判失败。
-
-用法:
-    python setup/test_config_parity.py
-退出码: 0 通过或 SKIP / 1 失败
+Uses harmless placeholder instructions and captures all generator output. Python
+always runs; PowerShell 5.1 and 7 each run when installed.
+Run: python setup/test_config_parity.py (exit 0 on success, 1 on failure).
 """
 
 from __future__ import annotations
 
-import io
 import os
+from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
+import unittest
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-GEN_PY = os.path.join(HERE, "generate-configs.py")
-GEN_PS1 = os.path.join(HERE, "generate-configs.ps1")
-
-PRODUCTS = (
-    os.path.join("setup", "cordis.generated.yml"),
-    "AGENTS.md",
-)
-FAILS = []
-
-
-def find_powershell():
-    for cand in ("pwsh", "powershell"):
-        p = shutil.which(cand)
-        if p:
-            return p
-    return None
+HERE = Path(__file__).resolve().parent
+GEN_PY = HERE / "generate-configs.py"
+GEN_PS1 = HERE / "generate-configs.ps1"
+PRODUCTS = (Path("setup/cordis.generated.yml"), Path("AGENTS.md"))
+FIRST_HEADER = "[1/2] 正在生成 DeepSeek Harness (DSH) 官方补丁 (cordis.generated.yml)..."
+SECOND_HEADER = "[2/2] 在项目根生成 AGENTS.md（DSH 自动读取的指令入口）..."
+PLACEHOLDER = "# Placeholder instructions\n中文 fixture text\nCaseSensitive\n\n"
+STAMP = 946684800000000000
 
 
-def read_bytes(path):
-    with open(path, "rb") as f:
-        return f.read()
+def normalize(data: bytes, root: Path) -> bytes:
+    """Replace only the temporary root; compare all other bytes unchanged."""
+    return data.replace(root.as_posix().encode("utf-8"), b"<ROOT>")
 
 
-def normalize(data: bytes, root: str) -> bytes:
-    """把临时根目录替换成占位符，消除路径差异。"""
-    posix = root.replace("\\", "/").rstrip("/")
-    out = data
-    for variant in (posix, posix.replace("/", "\\"), root, root.replace("/", "\\")):
-        out = out.replace(variant.encode("utf-8"), b"<ROOT>")
-    return out
+def snapshot(root: Path) -> dict:
+    """Include directories so even empty-directory changes are detected."""
+    result = {}
+    for path in (root, *sorted(root.rglob("*"))):
+        result[path.relative_to(root).as_posix()] = (
+            path.read_bytes() if path.is_file() else None,
+            path.stat().st_mtime_ns,
+        )
+    return result
 
 
-def check(cond, name, detail=""):
-    if cond:
-        print("  [PASS] %s" % name)
-    else:
-        print("  [FAIL] %s%s" % (name, ("  -> " + detail) if detail else ""))
-        FAILS.append(name)
+class GeneratorTests:
+    """Run the same temporary-root behavior checks for each available engine."""
+
+    engine = None
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="seep-gen-")
+        self.addCleanup(self.temp.cleanup)
+        self.make_root("default")
+
+    def make_root(self, name):
+        self.root = Path(self.temp.name) / ("空格 中文 [a] " + name)
+        (self.root / "Tool/prompts").mkdir(parents=True)
+        self.source = self.root / "Tool/prompts/AGENTS.md"
+
+    def fixture(self, newline="\n", bom=False):
+        data = PLACEHOLDER.replace("\n", newline).encode("utf-8")
+        self.source.write_bytes((b"\xef\xbb\xbf" if bom else b"") + data)
+
+    def run_generator(self, mode="all", preview=False, engine=None):
+        engine = engine or self.engine
+        if engine == "python":
+            cmd = [sys.executable, str(GEN_PY), "--root", str(self.root),
+                   "--dsh-skills", mode]
+            if preview:
+                cmd.append("--print-only")
+        else:
+            cmd = [engine, "-NoProfile", "-NonInteractive", "-ExecutionPolicy",
+                   "Bypass", "-File", str(GEN_PS1), "-Root", str(self.root),
+                   "-DshSkills", mode]
+            if preview:
+                cmd.append("-PrintOnly")
+        env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1")
+        proc = subprocess.run(cmd, cwd=self.root, env=env, capture_output=True,
+                              timeout=45)
+        # Never echo captured bodies, including failure output.
+        self.assertEqual(proc.returncode, 0, "generator exit code: %s" % proc.returncode)
+        self.assertEqual(proc.stderr, b"", "generator wrote stderr")
+        return proc.stdout.decode("utf-8-sig").replace("\r\n", "\n")
+
+    def preview_bodies(self, mode):
+        before = snapshot(self.root)
+        output = self.run_generator(mode, preview=True)
+        self.assertEqual(snapshot(self.root), before, "preview changed filesystem")
+        self.assertEqual(output.count(FIRST_HEADER), 1)
+        self.assertEqual(output.count(SECOND_HEADER), 1)
+        first, second = output.split(FIRST_HEADER + "\n", 1)[1].split(
+            "\n" + SECOND_HEADER + "\n", 1)
+        # Remove only the newline added by print/Write-Host, preserving body tails.
+        self.assertTrue(first.endswith("\n"))
+        self.assertTrue(second.endswith("\n"))
+        return first[:-1].encode("utf-8"), second[:-1].encode("utf-8")
+
+    def products(self):
+        return tuple((self.root / rel).read_bytes() for rel in PRODUCTS)
+
+    def stamp_products(self):
+        for rel in PRODUCTS:
+            os.utime(self.root / rel, ns=(STAMP, STAMP))
+
+    def test_preview_matches_generation(self):
+        for mode in ("all", "none"):
+            for label, newline, bom in (("lf", "\n", False),
+                                        ("crlf", "\r\n", False),
+                                        ("bom", "\r\n", True)):
+                with self.subTest(mode=mode, newline=label):
+                    self.make_root(mode + label)
+                    self.fixture(newline, bom)
+                    preview = self.preview_bodies(mode)
+                    self.assertFalse((self.root / "setup").exists())
+                    self.assertFalse((self.root / "AGENTS.md").exists())
+                    (self.root / "setup").mkdir()
+                    self.run_generator(mode)
+                    self.assertEqual(self.products(), preview)
+                    yaml, agents = self.products()
+                    self.assertEqual(agents, PLACEHOLDER.encode("utf-8"))
+                    self.assertNotIn(b"\r", yaml)
+                    self.assertFalse(yaml.startswith(b"\xef\xbb\xbf"))
+                    self.assertEqual(b"- id: skill-filesystem" in yaml, mode == "all")
+                    self.assertEqual(b"- id: tool-skill" in yaml, mode == "all")
+
+    def test_mixed_newlines_without_final_newline(self):
+        self.source.write_bytes(b"# Placeholder\r\nfirst\nlast")
+        preview = self.preview_bodies("none")
+        (self.root / "setup").mkdir()
+        self.run_generator("none")
+        self.assertEqual(self.products(), preview)
+        self.assertEqual(self.products()[1], b"# Placeholder\nfirst\nlast")
+
+    def test_preview_preserves_existing_sentinels(self):
+        self.fixture()
+        (self.root / "setup").mkdir()
+        for rel in PRODUCTS:
+            (self.root / rel).write_bytes(b"sentinel\x00\xff\r\n")
+        self.stamp_products()
+        for mode in ("all", "none"):
+            with self.subTest(mode=mode):
+                preview = self.preview_bodies(mode)
+                self.assertEqual(preview[1], PLACEHOLDER.encode("utf-8"))
+                self.assertNotIn(b"sentinel", preview[0])
+
+    def test_repeated_generation_preserves_mtime(self):
+        self.fixture()
+        (self.root / "setup").mkdir()
+        for mode in ("all", "none"):
+            with self.subTest(mode=mode):
+                self.run_generator(mode)
+                self.stamp_products()
+                before = snapshot(self.root)
+                self.assertEqual(self.preview_bodies(mode), self.products())
+                self.run_generator(mode)
+                self.run_generator(mode)
+                self.assertEqual(snapshot(self.root), before)
+
+    def test_equivalent_bom_crlf_files_are_not_rewritten(self):
+        for mode in ("all", "none"):
+            with self.subTest(mode=mode):
+                self.make_root("equivalent-" + mode)
+                self.fixture()
+                (self.root / "setup").mkdir()
+                self.run_generator(mode)
+                for rel in PRODUCTS:
+                    path = self.root / rel
+                    path.write_bytes(b"\xef\xbb\xbf" + path.read_bytes().replace(
+                        b"\n", b"\r\n"))
+                self.stamp_products()
+                before = snapshot(self.root)
+                self.run_generator(mode)
+                self.assertEqual(snapshot(self.root), before)
+
+    def test_case_only_source_change_is_written(self):
+        self.fixture()
+        (self.root / "setup").mkdir()
+        self.run_generator()
+        self.source.write_bytes(PLACEHOLDER.replace("CaseSensitive", "casesensitive").encode("utf-8"))
+        preview = self.preview_bodies("all")
+        self.run_generator()
+        self.assertEqual(self.products(), preview)
+        self.assertIn(b"casesensitive", self.products()[1])
+
+    def test_missing_source_skips_agents(self):
+        for existing in (False, True):
+            with self.subTest(existing=existing):
+                self.make_root("missing-" + str(existing))
+                dest = self.root / "AGENTS.md"
+                if existing:
+                    dest.write_bytes(b"keep existing placeholder\r\n")
+                    os.utime(dest, ns=(STAMP, STAMP))
+                before = snapshot(self.root)
+                output = self.run_generator(preview=True)
+                self.assertEqual(snapshot(self.root), before)
+                self.assertIn("[!!]", output)
+                self.assertFalse((self.root / PRODUCTS[0]).exists())
+                (self.root / "setup").mkdir()
+                self.run_generator()
+                self.assertTrue((self.root / PRODUCTS[0]).is_file())
+                self.assertEqual(dest.exists(), existing)
+                if existing:
+                    self.assertEqual((dest.read_bytes(), dest.stat().st_mtime_ns),
+                                     before["AGENTS.md"])
+
+    def check_cross_engine_byte_parity(self):
+        for mode in ("all", "none"):
+            with self.subTest(mode=mode):
+                self.make_root("parity-" + mode)
+                self.fixture("\r\n", bom=True)
+                (self.root / "setup").mkdir()
+                self.run_generator(mode, engine="python")
+                expected = tuple(normalize(data, self.root) for data in self.products())
+                for rel in PRODUCTS:
+                    (self.root / rel).unlink()
+                self.run_generator(mode)
+                actual = tuple(normalize(data, self.root) for data in self.products())
+                self.assertEqual(actual, expected)
 
 
 def main() -> int:
-    if not os.path.isfile(GEN_PY):
-        print("[SKIP] 找不到 setup/generate-configs.py")
-        return 0
-    ps = find_powershell()
-    if not ps:
-        print("[SKIP] 未找到 PowerShell（非 Windows 且无 pwsh），跳过双生成器比对")
-        return 0
-
-    print("=== generate-configs 双平台一致性 ===")
-    base = tempfile.mkdtemp(prefix="seep-gen-")
-    root_a = os.path.join(base, "a")
-    root_b = os.path.join(base, "b")
-    for r in (root_a, root_b):
-        os.makedirs(os.path.join(r, "Tool", "mcp"), exist_ok=True)
-        os.makedirs(os.path.join(r, "Tool", "prompts"), exist_ok=True)
-        os.makedirs(os.path.join(r, "setup"), exist_ok=True)
-        # AGENTS.md 的源文件：从真实仓库复制，保证两边拿到同一份输入
-        src_agents = os.path.join(os.path.dirname(HERE), "Tool", "prompts", "AGENTS.md")
-        if os.path.isfile(src_agents):
-            shutil.copy2(src_agents, os.path.join(r, "Tool", "prompts", "AGENTS.md"))
-
-    # 1) Python 生成器
-    proc = subprocess.run([sys.executable, GEN_PY, "--root", root_a],
-                          capture_output=True, text=True,
-                          encoding="utf-8", errors="replace")
-    check(proc.returncode == 0, "generate-configs.py 执行成功",
-          (proc.stderr or proc.stdout)[-300:])
-
-    # 2) PowerShell 生成器
-    proc2 = subprocess.run([ps, "-NoProfile", "-ExecutionPolicy", "Bypass",
-                            "-File", GEN_PS1, "-Root", root_b],
-                           capture_output=True, text=True,
-                           encoding="utf-8", errors="replace")
-    check(proc2.returncode == 0, "generate-configs.ps1 执行成功",
-          (proc2.stderr or proc2.stdout)[-300:])
-
-    # 3) 逐字节比对
-    for rel in PRODUCTS:
-        pa = os.path.join(root_a, rel)
-        pb = os.path.join(root_b, rel)
-        if not (os.path.isfile(pa) and os.path.isfile(pb)):
-            check(False, "产物存在: %s" % rel,
-                  "py=%s ps1=%s" % (os.path.isfile(pa), os.path.isfile(pb)))
-            continue
-        a = normalize(read_bytes(pa), root_a)
-        b = normalize(read_bytes(pb), root_b)
-        if a == b:
-            check(True, "字节一致: %s" % rel)
+    suite = unittest.TestSuite()
+    engines = [("Python", "python")]
+    for label, command in (("PowerShell51", "powershell"), ("PowerShell7", "pwsh")):
+        path = shutil.which(command)
+        if path:
+            engines.append((label, path))
         else:
-            # 给出第一处差异，便于定位
-            i = next((k for k in range(min(len(a), len(b))) if a[k] != b[k]), -1)
-            ctx = ""
-            if i >= 0:
-                ctx = "首个差异 @%d: py=%r ps1=%r" % (
-                    i, a[max(0, i - 20):i + 30], b[max(0, i - 20):i + 30])
-            check(False, "字节一致: %s" % rel, ctx or "长度不同: %d vs %d" % (len(a), len(b)))
-
-    shutil.rmtree(base, ignore_errors=True)
-
-    print("")
-    if FAILS:
-        print("PARITY FAILED (%d)" % len(FAILS))
-        return 1
-    print("PARITY OK")
-    return 0
+            print("[SKIP] %s unavailable; Python tests still run" % label)
+    for label, engine in engines:
+        attributes = {"engine": engine}
+        if engine != "python":
+            attributes["test_cross_engine_byte_parity"] = (
+                GeneratorTests.check_cross_engine_byte_parity)
+        case = type(label, (GeneratorTests, unittest.TestCase), attributes)
+        suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(case))
+    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    return 0 if result.wasSuccessful() else 1
 
 
 if __name__ == "__main__":
