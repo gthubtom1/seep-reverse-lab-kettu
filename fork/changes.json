@@ -1,0 +1,150 @@
+{
+  "schema_version": 1,
+  "base": "441e0f352266cd25be74bfb33ee6cc1b399372f9",
+  "last_accepted_upstream": null,
+  "entries": [
+    {
+      "id": "KETTU-DOCS",
+      "purpose": "保留 Kettu 安装入口与操作说明；历史文档与实际脚本可能不同，不能当作同步保证。",
+      "owner": "fork 维护者",
+      "paths": ["INSTALL-KETTU.md", "setup/kettu-bot/README.md"],
+      "upstream_dependencies": [
+        {"path": "Tool/prompts/SYSTEM.md", "kind": "file", "trigger": "核对源文件与目标副本说明"},
+        {"path": "Tool/prompts/AGENTS.md", "kind": "file", "trigger": "核对追加约定与文档"},
+        {"path": "Tool/skill", "kind": "tree", "trigger": "核对展平范围说明"},
+        {"path": "setup/install-python.ps1", "kind": "file", "trigger": "解释器安装参数或依赖流程变化时复核说明"},
+        {"path": "Tool/prompts/extensions", "kind": "tree", "trigger": "扩展入口变化时复核部署说明"}
+      ],
+      "acceptance": ["python -B fork/check.py --local HEAD：清点路径及引入历史；另需逐项对照脚本默认参数及写入目标"],
+      "introduction": {"method": "first-add", "expected_commit": "2d9e044db4febc351e3a30f79a87e5db5e62a9d2"},
+      "remove_when": "原作者提供等效 Kettu 说明并经人工验收后，逐文件移除"
+    },
+    {
+      "id": "KETTU-ROLE",
+      "purpose": "保留 Kettu Bot 角色入口文本",
+      "owner": "fork 维护者",
+      "paths": ["setup/kettu-bot/bot-role.md"],
+      "upstream_dependencies": [
+        {"path": "AGENTS.md", "kind": "file", "trigger": "会话启用约定变化时人工核对角色文本"},
+        {"path": "Tool/skill", "kind": "tree", "trigger": "技能名称或入口变化时复核角色引用"}
+      ],
+      "acceptance": ["清点与历史校验；在隔离宿主核对角色原文及启用条件"],
+      "introduction": {"method": "first-add", "expected_commit": "1a780323fe8a587ab166be63cf243e9286f6ddda"},
+      "remove_when": "上游角色入口可直接替代且完成宿主验收"
+    },
+    {
+      "id": "KETTU-INSTALL",
+      "purpose": "保留 Kettu 文件部署适配入口；本批不执行安装",
+      "owner": "fork 安装维护者",
+      "paths": ["setup/kettu-bot/install-kettu-bot.ps1"],
+      "upstream_dependencies": [
+        {"path": "Tool/prompts/SYSTEM.md", "kind": "file", "trigger": "复制的提示文本变化"},
+        {"path": "Tool/prompts/AGENTS.md", "kind": "file", "trigger": "追加本地约定的源文件变化"},
+        {"path": "Tool/prompts/extensions", "kind": "tree", "trigger": "复制扩展的目录内容变化"},
+        {"path": "Tool/skill", "kind": "tree", "trigger": "共享技能源结构变化"},
+        {"path": "setup/install-python.ps1", "kind": "file", "trigger": "被调用的安装脚本参数变化"},
+        {"path": "setup/install-ida.ps1", "kind": "file", "trigger": "被调用的安装脚本及生成配置变化"},
+        {"path": "Tool/mcp/seep_mcp_server.py", "kind": "file", "trigger": "配置中的服务入口变化"},
+        {"path": "Tool/mcp/Tool/safe/js-reverse-mcp", "kind": "tree", "trigger": "解压布局、构建或服务入口变化"},
+        {"path": "Tool/mcp/Tool/safe/playwright-mcp", "kind": "tree", "trigger": "解压布局或 cli.js 入口变化"},
+        {"path": "Tool/mcp/Tool/safe/ida-pro-mcp", "kind": "tree", "trigger": "venv 压缩包布局变化"}
+      ],
+      "acceptance": ["清点与历史校验；隔离验收时核对部署清单、配置保留与服务连通"],
+      "introduction": {"method": "first-add", "expected_commit": "2d9e044db4febc351e3a30f79a87e5db5e62a9d2"},
+      "remove_when": "上游提供等效入口并完成隔离部署验收后移除"
+    },
+    {
+      "id": "KETTU-SHARED-SKILLS",
+      "purpose": "保留共享技能复制与 safe-skills 展平适配",
+      "owner": "fork 安装维护者",
+      "paths": ["setup/kettu-bot/install_shared_skills.py"],
+      "upstream_dependencies": [
+        {"path": "Tool/skill", "kind": "tree", "trigger": "一级技能、safe-skills 子目录或 update 排除约定变化"}
+      ],
+      "acceptance": ["清点与历史校验；隔离验收时核对展平结果、排除项和覆盖前备份"],
+      "introduction": {"method": "first-add", "expected_commit": "2d9e044db4febc351e3a30f79a87e5db5e62a9d2"},
+      "remove_when": "上游可直接提供等效共享技能安装并通过验收"
+    },
+    {
+      "id": "KETTU-CMD-GUARD",
+      "purpose": "保留外部 cmd-guard 快照与本地预算；来源见 ORIGIN.md，并非本仓库上游代码",
+      "owner": "fork 扩展维护者",
+      "paths": [
+        "setup/kettu-bot/pi-extensions/cmd-guard/LICENSE",
+        "setup/kettu-bot/pi-extensions/cmd-guard/ORIGIN.md",
+        "setup/kettu-bot/pi-extensions/cmd-guard/README.md",
+        "setup/kettu-bot/pi-extensions/cmd-guard/cmd-guard.rules.json",
+        "setup/kettu-bot/pi-extensions/cmd-guard/cmd-guard.rules.vm.json",
+        "setup/kettu-bot/pi-extensions/cmd-guard/cmd-guard.ts",
+        "setup/kettu-bot/pi-extensions/cmd-guard/lib/command-policy.ts",
+        "setup/kettu-bot/pi-extensions/cmd-guard/lib/shell-command.ts",
+        "setup/kettu-bot/pi-extensions/cmd-guard/package.json",
+        "setup/kettu-bot/pi-extensions/cmd-guard/smoke-cmd-guard.mjs"
+      ],
+      "upstream_dependencies": [],
+      "acceptance": ["清点十个精确路径及引入历史；在扩展目录运行 node smoke-cmd-guard.mjs 并核对宿主兼容"],
+      "introduction": {"method": "first-add", "expected_commit": "2d9e044db4febc351e3a30f79a87e5db5e62a9d2"},
+      "remove_when": "等效宿主保护已验收且确认不再需要该外部快照"
+    },
+    {
+      "id": "KETTU-TOOL-INVENTORY",
+      "purpose": "保留本地工具清单；实现只导入标准库，用例直接加载该脚本，无原作者代码依赖",
+      "owner": "fork 工具清单维护者",
+      "paths": ["Tool/scripts/tool_inventory.py", "setup/test_tool_inventory.py"],
+      "upstream_dependencies": [],
+      "acceptance": ["清点与历史校验；python -B -m unittest discover -s setup -p test_tool_inventory.py"],
+      "introduction": {"method": "first-add", "expected_commit": "5f660771bfeeb1e2deddc271889fd1730c257679"},
+      "remove_when": "上游等效清单满足现有验收且完成数据迁移核对"
+    },
+    {
+      "id": "FORK-README",
+      "purpose": "说明轻量 fork 清点与人工同步流程",
+      "owner": "fork 维护者",
+      "paths": ["fork/README.md"],
+      "upstream_dependencies": [],
+      "acceptance": ["python -B -m unittest discover -s fork/tests -v；文档命令与 CLI 参数一致"],
+      "introduction": {"method": "first-add"},
+      "remove_when": "fork 退役或由验收过的等效维护文档替代"
+    },
+    {
+      "id": "FORK-LEDGER",
+      "purpose": "以稳定 ID 和精确路径登记差异；自身提交由 first-add 历史解析，避免循环哈希",
+      "owner": "fork 维护者",
+      "paths": ["fork/changes.json"],
+      "upstream_dependencies": [],
+      "acceptance": ["python -B fork/check.py --local HEAD；临时 Git 夹具回归"],
+      "introduction": {"method": "first-add"},
+      "remove_when": "全部差异退役且无需继续维护 fork"
+    },
+    {
+      "id": "FORK-CHECK",
+      "purpose": "只读比较已提交树，区分本地清单与上游比对",
+      "owner": "fork 维护者",
+      "paths": ["fork/check.py"],
+      "upstream_dependencies": [],
+      "acceptance": ["python -B -m unittest discover -s fork/tests -v"],
+      "introduction": {"method": "first-add"},
+      "remove_when": "由同样只读且通过夹具验收的检查器替代"
+    },
+    {
+      "id": "FORK-CHECK-TESTS",
+      "purpose": "用临时 Git 仓库验证清点、影响与合并结果，避免触碰真实任务目录",
+      "owner": "fork 维护者",
+      "paths": ["fork/tests/test_check.py"],
+      "upstream_dependencies": [],
+      "acceptance": ["python -B -m unittest discover -s fork/tests -v"],
+      "introduction": {"method": "first-add"},
+      "remove_when": "检查器退役，或夹具由等效测试替代"
+    },
+    {
+      "id": "FORK-HANDOFF-TEMPLATE",
+      "purpose": "分开记录主库、镜像与部署状态，保留同步人工验收证据",
+      "owner": "fork 维护者",
+      "paths": ["fork/history/HANDOFF.template.md"],
+      "upstream_dependencies": [],
+      "acceptance": ["清点模板；人工填写时核对 B/F/U/R、未测项与回退"],
+      "introduction": {"method": "first-add"},
+      "remove_when": "同等可追溯的交接记录模板通过验收后替换"
+    }
+  ]
+}
