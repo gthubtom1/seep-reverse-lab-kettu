@@ -20,7 +20,8 @@ param(
     [string]$IdaRoot = '',
     [switch]$SkipDeps,
     [switch]$SkipSkills,
-    [switch]$SkipIda
+    [switch]$SkipIda,
+    [switch]$SkipInventory
 )
 
 $ErrorActionPreference = 'Stop'
@@ -184,7 +185,7 @@ function Install-PiLayer {
     New-Item -ItemType Directory -Path $AgentDir, (Join-Path $AgentDir 'extensions') -Force | Out-Null
     $piBackup = Join-Path $AgentDir ("backup-kettu-bot-" + $stamp)
     $created = $false
-    foreach ($rel in @('AGENTS.md', 'seep-system.md', 'SYSTEM.md', 'extensions\security-audit-interceptor.ts', 'extensions\load-system-prompt.ts', 'extensions\cmd-guard')) {
+    foreach ($rel in @('AGENTS.md', 'seep-system.md', 'SYSTEM.md', 'mcp.json', 'seep-inventory', 'extensions\security-audit-interceptor.ts', 'extensions\load-system-prompt.ts', 'extensions\cmd-guard')) {
         Backup-PiItem $rel $piBackup ([ref]$created)
     }
     if ($created) { Write-Ok "已备份原有 Pi 文件 -> $piBackup" }
@@ -224,6 +225,36 @@ function Install-PiLayer {
 - cmd-guard 已随本安装流程安装，按命令类型补 60/900/3600/300 秒预算、上限 4 小时；显式预算优先。
 '@
         [IO.File]::WriteAllText($agentsPath, ($agents.TrimEnd() + "`n" + $timeoutNote + "`n"), (New-Object Text.UTF8Encoding $false))
+    }
+
+    if (-not $SkipInventory) {
+        $invSrc = Join-Path $ToolDir 'scripts\tool_inventory.py'
+        if (Test-Path -LiteralPath $invSrc) {
+            $invDir = Join-Path $AgentDir 'seep-inventory'
+            New-Item -ItemType Directory -Path $invDir -Force | Out-Null
+            $invDst = Join-Path $invDir 'tool_inventory.py'
+            Copy-Item -LiteralPath $invSrc -Destination $invDst -Force
+            $invPython = if ($script:KettuPython) { $script:KettuPython } else { 'python' }
+            $invRoot = (Resolve-Path -LiteralPath $AgentDir).Path
+            $binding = ([ordered]@{ python = $invPython; script = $invDst; data_root = $invRoot } | ConvertTo-Json -Compress)
+            $agents2 = [IO.File]::ReadAllText($agentsPath, [Text.Encoding]::UTF8)
+            if ($agents2 -notmatch 'seep-kettu-inventory') {
+                $invNote = @"
+
+<!-- seep-kettu-inventory -->
+### Pi 本机工具清单入口
+
+$binding
+
+用法：``"<python>" -I "<script>" --data-root "<data_root>" list <名称>``；登记用 ``scan <目录>``（可加 ``--verify``），校验单份用 ``verify <路径>``。
+工具没有出现在顶层工具列表里时，先用 tool_search 按关键词查找；不要凭一次失败就断定某个能力不存在。
+
+<!-- /seep-kettu-inventory -->
+"@
+                [IO.File]::WriteAllText($agentsPath, ($agents2.TrimEnd() + "`n" + $invNote + "`n"), (New-Object Text.UTF8Encoding $false))
+            }
+            Write-Ok '工具发现 -> seep-inventory/tool_inventory.py（list / scan / verify）'
+        } else { Write-Warn '未找到 Tool/scripts/tool_inventory.py，跳过工具发现' }
     }
 
     $systemPath = Join-Path $AgentDir 'seep-system.md'
@@ -323,7 +354,36 @@ function Install-KettuMcpConfigs {
     $addMcpPath = Join-Path $StateDir 'kettu-mcp-add.json'
     [IO.File]::WriteAllText($addMcpPath, (ConvertTo-Json -InputObject $addMcp -Depth 10), (New-Object Text.UTF8Encoding $false))
     Write-Ok "Kettu MCP 配置 -> $addMcpPath（服务：$($services.Keys -join ', ')）"
+    Install-PiMcpServers $services
     return $addMcpPath
+}
+
+function Install-PiMcpServers([System.Collections.IDictionary]$Services) {
+    if (-not $Services -or $Services.Count -eq 0) { return }
+    Write-Step '合并 Pi mcp.json（SEEP 服务，保留已有配置）'
+    $mcpPath = Join-Path $AgentDir 'mcp.json'
+    $doc = $null
+    if (Test-Path -LiteralPath $mcpPath) {
+        try {
+            $raw = [IO.File]::ReadAllText($mcpPath, [Text.Encoding]::UTF8)
+            if ($raw.Length -gt 0 -and [int]$raw[0] -eq 0xFEFF) { $raw = $raw.Substring(1) }
+            $doc = $raw | ConvertFrom-Json
+        } catch {
+            Write-Warn "现有 mcp.json 解析失败，改用新文件：$($_.Exception.Message)"
+            $doc = $null
+        }
+    }
+    if (-not $doc) { $doc = [pscustomobject]@{} }
+    if (-not ($doc.PSObject.Properties.Name -contains 'mcpServers')) {
+        $doc | Add-Member -NotePropertyName 'mcpServers' -NotePropertyValue ([pscustomobject]@{}) -Force
+    }
+    foreach ($name in $Services.Keys) {
+        $entry = [pscustomobject]@{ command = $Services[$name].command; args = @($Services[$name].args) }
+        $doc.mcpServers | Add-Member -NotePropertyName $name -NotePropertyValue $entry -Force
+    }
+    $json = $doc | ConvertTo-Json -Depth 12
+    [IO.File]::WriteAllText($mcpPath, $json, (New-Object Text.UTF8Encoding $false))
+    Write-Ok "Pi mcp.json 已包含：$($Services.Keys -join ', ')"
 }
 
 Write-Host @'
@@ -361,6 +421,8 @@ $summary = [ordered]@{
     installed_at = (Get-Date).ToString('s')
     mcp_add_file = $addMcpPath
     shared_skills_manifest = $manifest
+    tool_inventory = if ($SkipInventory) { $null } else { Join-Path $AgentDir 'seep-inventory\tool_inventory.py' }
+    pi_mcp = Join-Path $AgentDir 'mcp.json'
 }
 $summaryPath = Join-Path $StateDir 'install-summary.json'
 [IO.File]::WriteAllText($summaryPath, (ConvertTo-Json -InputObject $summary -Depth 10), (New-Object Text.UTF8Encoding $false))
@@ -374,7 +436,8 @@ $nextSteps = @"
    先调用 ``mcp__kettu__list_mcp_servers`` 查看已有服务，再逐项调用：
    ``mcp__kettu__add_mcp_server({name: "<服务名>", config: "<config 字符串>"})``。
    服务名为：$($mcpNames -join '、')。
-   不要把这些服务写进 Pi 的 mcp.json。
+   安装脚本已把同样四项合并进 $AgentDir\mcp.json（保留你已有服务），Pi 单独开会话同样可用；
+   Kettu 库里的同名四项建议保持关闭，避免同名重复加载。
 
 2. Bot 创建/角色（ROLE）另行确认；创建后新建 Bot 会话验收：
    - 发送以 ``lab:`` 开头的消息，确认 SEEP 纪律被注入并按流程工作；
