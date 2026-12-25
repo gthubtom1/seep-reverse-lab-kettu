@@ -46,12 +46,43 @@ $ChangeLogFile = Join-Path $Root 'CHANGELOG.md'
 $McpJson   = Join-Path $AgentDir 'mcp.json'
 
 $script:Warnings = @()
+$script:Failures = @()
+$script:ExitCode = 0
 
 function Write-Step($m) { Write-Host "`n>>> $m" -ForegroundColor Cyan }
 function Write-Ok($m)   { Write-Host "    [OK] $m" -ForegroundColor Green }
 function Write-Warn2($m) { Write-Host "    [!!] $m" -ForegroundColor Yellow; $script:Warnings += $m }
 function Write-Info($m) { Write-Host "    [..] $m" -ForegroundColor Gray }
 function Write-Fail($m) { Write-Host "    [FAIL] $m" -ForegroundColor Red }
+
+# 避免未显式 exit 的子脚本继承上一步的退出码。
+function Invoke-UpdateScript {
+    param([string]$Path, [hashtable]$Parameters = @{})
+    $ErrorActionPreference = 'Stop'
+    $global:LASTEXITCODE = 0
+    try {
+        & $Path @Parameters | Out-Host
+        $succeeded = $?
+        $code = $LASTEXITCODE
+        if ($code -ne 0) { return $code }
+        if (-not $succeeded) { return 1 }
+        return 0
+    } catch {
+        Write-Fail "子脚本执行失败: $Path : $_"
+        return 1
+    }
+}
+
+function Add-UpdateFailure([string]$Step, [int]$Code = 1) {
+    $script:Failures += "$Step (exit $Code)"
+    if ($script:ExitCode -eq 0) { $script:ExitCode = $Code }
+}
+
+function Invoke-UpdateGit {
+    param([string[]]$Arguments)
+    & git @Arguments 2>&1 | ForEach-Object { Write-Info $_ }
+    if ($LASTEXITCODE -ne 0) { throw "git $($Arguments -join ' ') failed (exit $LASTEXITCODE)" }
+}
 
 function Get-Version {
     if (Test-Path $VersionFile) {
@@ -67,9 +98,12 @@ function Get-McpServerKeys {
         # 必须用序数/字符比较：.NET 默认 StartsWith 的文化敏感比较会把 U+FEFF（BOM）
         # 当作可忽略字符，导致无 BOM 文件也被误判为“以 BOM 开头”。
         if ($raw.Length -gt 0 -and [int]$raw[0] -eq 0xFEFF) { $raw = $raw.Substring(1) }
-        $obj = $raw | ConvertFrom-Json
+        $obj = $raw | ConvertFrom-Json -ErrorAction Stop
         if ($obj.mcpServers) { return @($obj.mcpServers.PSObject.Properties.Name) }
-    } catch { }
+    } catch {
+        Write-Fail "无法读取 mcp.json，无法核对原有服务: $_"
+        exit 1
+    }
     return @()
 }
 
@@ -95,26 +129,41 @@ Write-Host @"
 $oldVersion = Get-Version
 $isGitRepo = Test-Path (Join-Path $Root '.git')
 
+if ($DryRun) {
+    Write-Info '[DRY RUN] 仅显示计划，未联网或修改文件。'
+    if ($Check) { Write-Info '检查远程版本' }
+    elseif ($CheckCapabilities) { Write-Info '补齐外部能力包（install-capabilities.ps1 -Only all）' }
+    else {
+        Write-Info $(if ($NoPull) { '跳过 git pull（-NoPull）' } else { '探测代理并拉取代码' })
+        Write-Info '打印 CHANGELOG，调用 setup/install.ps1 增量同步，校验用户数据'
+        Write-Info $(if ($SkipCapabilities) { '跳过能力包（-SkipCapabilities）' } elseif ($WithTools) { '补齐能力包（-WithTools）' } else { '默认可选组件' })
+        Write-Info $(if ($SkipVerify) { '跳过自检（-SkipVerify）' } else { '运行 setup/verify.ps1 -Detailed' })
+    }
+    exit 0
+}
+
 if ($Check) {
     Write-Host "`n>>> 正在检查远程最新版本..." -ForegroundColor Cyan
     $proxyPort = Test-ProxyPort -Ports @(10808, 7897, 7890)
-    $proxyArgs = if ($proxyPort) { @('-c', "http.proxy=http://127.0.0.1:$proxyPort", '-c', "https.proxy=http://127.0.0.1:$proxyPort") } else { @() }
+    $proxyArgs = @()
+    if ($proxyPort) {
+        $proxyArgs = @('-c', "http.proxy=http://127.0.0.1:$proxyPort", '-c', "https.proxy=http://127.0.0.1:$proxyPort")
+    }
     
     if ($isGitRepo) {
         Push-Location $Root
         try {
             $remoteLine = (& git @proxyArgs ls-remote origin refs/heads/main 2>$null)
+            $remoteExit = $LASTEXITCODE
             $localSha = (& git rev-parse HEAD 2>$null)
-            if ($remoteLine -and $localSha) {
+            if ($remoteExit -eq 0 -and $LASTEXITCODE -eq 0 -and $remoteLine -and $localSha) {
                 $remoteSha = ($remoteLine -split '\s+')[0]
                 if ($remoteSha -eq $localSha) {
                     Write-Host "  [OK] 当前工作台已是最新版本 (v$oldVersion, commit $($localSha.Substring(0,7)))" -ForegroundColor Green
-                    Pop-Location
                     exit 0
                 } else {
                     Write-Host "  [UPDATE] 检测到远程仓库有新版本/新提交！(本地: $($localSha.Substring(0,7)), 远程: $($remoteSha.Substring(0,7)))" -ForegroundColor Yellow
                     Write-Host "  提示: 双击 update.bat 或执行 powershell setup/update.ps1 即可一键更新。" -ForegroundColor Cyan
-                    Pop-Location
                     exit 2
                 }
             }
@@ -134,6 +183,7 @@ if ($Check) {
         $task = $client.GetStringAsync($url)
         $task.Wait()
         $rVer = $task.Result.Trim()
+        if (-not $rVer) { throw 'Empty remote version' }
         if ($rVer -and $rVer -ne $oldVersion) {
             Write-Host "  [UPDATE] 检测到新版本 v$rVer 发布！(当前本地版本: v$oldVersion)" -ForegroundColor Yellow
             Write-Host "  提示: 双击 update.bat 或执行 powershell setup/update.ps1 即可一键更新。" -ForegroundColor Cyan
@@ -144,27 +194,28 @@ if ($Check) {
         }
     } catch {
         Write-Host "  [..] 暂时无法连接远程检测版本 (当前本地版本: v$oldVersion)" -ForegroundColor Gray
-        exit 0
+        exit 1
     }
 }
 
 Write-Host "  当前版本    : v$oldVersion" -ForegroundColor White
 Write-Host "  Git 仓库    : $(if ($isGitRepo) { '是（支持 git pull）' } else { '否（压缩包部署）' })" -ForegroundColor White
-Write-Host "  运行模式    : $(if ($DryRun) { 'DRY RUN（不修改任何文件）' } elseif ($CheckCapabilities) { '仅补外部能力包（不动代码）' } else { '正常更新' })" -ForegroundColor White
+Write-Host "  运行模式    : $(if ($CheckCapabilities) { '仅补外部能力包（不动代码）' } else { '正常更新' })" -ForegroundColor White
 
 # -CheckCapabilities 短路：不动代码、不重装配置，只补能力包，适合「网络拉不动代码但缺 ffmpeg/frida」
 if ($CheckCapabilities) {
     $capScript = Join-Path $ScriptDir 'install-capabilities.ps1'
     if (-not (Test-Path $capScript)) { Write-Fail '缺少 setup\install-capabilities.ps1'; exit 1 }
     Write-Step '补齐外部能力包'
-    & $capScript -Only all
+    $capExit = Invoke-UpdateScript -Path $capScript -Parameters @{ Only = 'all' }
+    if ($capExit -ne 0) { exit $capExit }
     Write-Host ''
     Write-Host '  完成。若本次新装了 ffmpeg / frida，请完全重启 Agent 会话让 PATH 生效。' -ForegroundColor Cyan
     exit 0
 }
 
 # 记录更新前的用户自有数据指纹
-$beforeMcpKeys = Get-McpServerKeys
+$beforeMcpKeys = @(Get-McpServerKeys)
 Write-Info "更新前 mcp.json 中的 MCP 服务: $(if ($beforeMcpKeys.Count) { $beforeMcpKeys -join ', ' } else { '（无）' })"
 
 $userDataFiles = @(
@@ -180,17 +231,6 @@ foreach ($f in $userDataFiles) {
 }
 Write-Info "受保护的用户自有数据: $(($userDataFiles | ForEach-Object { Split-Path $_ -Leaf }) -join ', ')"
 
-if ($DryRun) {
-    Write-Host "`n  [DRY RUN] 将要执行的步骤：" -ForegroundColor Yellow
-    Write-Host "    1. $(if ($NoPull) { '跳过 git pull（-NoPull）' } else { '自动探测代理并 git pull 拉取最新代码' })" -ForegroundColor Gray
-    Write-Host "    2. 打印 CHANGELOG 版本变更说明" -ForegroundColor Gray
-    Write-Host "    3. 调用 setup\install.ps1 做幂等增量同步（自动备份 + 保护自定义 MCP）" -ForegroundColor Gray
-    Write-Host "    4. 校验用户自有数据未被覆盖" -ForegroundColor Gray
-    Write-Host "    5. 跑 setup\verify.ps1 -Detailed 官方基准自检" -ForegroundColor Gray
-    Write-Host "`n  未修改任何文件。去掉 -DryRun 即执行真实更新。`n" -ForegroundColor Yellow
-    exit 0
-}
-
 # -----------------------------------------------------------------------------
 # 1. 拉取最新代码
 # -----------------------------------------------------------------------------
@@ -204,22 +244,24 @@ if ($NoPull) {
         Write-Info '检测到本机已安装 Git，正在将当前目录自动关联并初始化至远程仓库...'
         Push-Location $Root
         try {
-            & git init 2>&1 | Out-Null
-            & git remote add origin https://github.com/angusdevgo/Seep-Reverse-Lab.git 2>&1 | Out-Null
-            & git remote set-url origin https://github.com/angusdevgo/Seep-Reverse-Lab.git 2>&1 | Out-Null
+            Invoke-UpdateGit -Arguments @('init')
+            Invoke-UpdateGit -Arguments @('remote', 'add', 'origin', 'https://github.com/angusdevgo/Seep-Reverse-Lab.git')
+            Invoke-UpdateGit -Arguments @('remote', 'set-url', 'origin', 'https://github.com/angusdevgo/Seep-Reverse-Lab.git')
             Write-Info '正在从远程仓库高速拉取最新代码...'
-            & git @proxyArgs fetch origin main 2>&1 | ForEach-Object { Write-Info $_ }
-            & git @proxyArgs reset --mixed origin/main 2>&1 | Out-Null
+            Invoke-UpdateGit -Arguments @('fetch', 'origin', 'main')
+            Invoke-UpdateGit -Arguments @('reset', '--mixed', 'origin/main')
             Write-Ok '已成功将当前工作台关联并更新至最新版本！'
             $isGitRepo = $true
         } catch {
-            Write-Warn2 "自动关联拉取失败: $_"
+            Write-Fail "自动关联拉取失败: $_"
+            exit 1
         } finally {
             Pop-Location
         }
     } else {
         Write-Warn2 '当前目录不是 Git 仓库且本机未检测到 Git 命令，无法自动拉取。'
         Write-Info '若需更新，可从 GitHub 仓库下载最新压缩包覆盖后重跑本脚本。'
+        exit 1
     }
 } else {
     $proxyPort = Test-ProxyPort -Ports @(10808, 7897, 7890)
@@ -235,9 +277,11 @@ if ($NoPull) {
     try {
         # 先检查是否有本地未提交改动（避免 rebase 被阻断）
         $dirty = & git status --porcelain 2>$null
+        if ($LASTEXITCODE -ne 0) { Write-Fail 'git status failed'; exit 1 }
         if ($dirty) {
             Write-Warn2 "工作区存在 $($dirty.Count) 项本地改动，将先暂存（stash）再拉取"
             & git stash push -u -m "seep-update-autostash-$(Get-Date -Format 'yyyyMMdd-HHmmss')" 2>&1 | ForEach-Object { Write-Info $_ }
+            if ($LASTEXITCODE -ne 0) { Write-Fail 'git stash failed'; exit 1 }
             $script:Stashed = $true
         }
 
@@ -247,7 +291,6 @@ if ($NoPull) {
             Write-Info '可尝试：git -c http.proxy=http://127.0.0.1:<你的端口> pull --rebase origin main'
             Write-Info '或使用 -NoPull 参数：先手动下载最新压缩包覆盖，再运行 update.ps1 -NoPull'
             if ($script:Stashed) { Write-Warn2 '本地改动仍保存在 git stash 中，可用 git stash pop 恢复' }
-            Pop-Location
             exit 1
         }
         Write-Ok '代码已更新到最新版本'
@@ -296,10 +339,10 @@ else                 { $installParams['SkipTools'] = $true }
 if ($WithTools)          { $installParams['WithWeb'] = $true; $installParams['WithAndroid'] = $true }
 if ($SkipCapabilities)   { $installParams['SkipCapabilities'] = $true }
 
-& (Join-Path $ScriptDir 'install.ps1') @installParams
-$installExit = if ($?) { 0 } else { 1 }
+$installExit = Invoke-UpdateScript -Path (Join-Path $ScriptDir 'install.ps1') -Parameters $installParams
 
 if ($installExit -ne 0) {
+    Add-UpdateFailure 'install.ps1' $installExit
     Write-Warn2 "install.ps1 返回码 $installExit，部分步骤可能未完成，请查看上方输出"
 } else {
     Write-Ok '增量同步完成'
@@ -310,11 +353,12 @@ if ($installExit -ne 0) {
 # -----------------------------------------------------------------------------
 Write-Step '4/6  用户自有数据零丢失校验'
 
-$afterMcpKeys = Get-McpServerKeys
+$afterMcpKeys = @(Get-McpServerKeys)
 $lostKeys = @($beforeMcpKeys | Where-Object { $afterMcpKeys -notcontains $_ })
 $addedKeys = @($afterMcpKeys | Where-Object { $beforeMcpKeys -notcontains $_ })
 
 if ($lostKeys.Count -gt 0) {
+    Add-UpdateFailure 'mcp-preservation'
     Write-Fail "检测到 MCP 服务丢失: $($lostKeys -join ', ')"
     Write-Info "请从备份目录恢复: $AgentDir\backup-*\mcp.json"
 } else {
@@ -338,6 +382,7 @@ foreach ($f in $userDataStamp.Keys) {
     }
 }
 if ($tampered.Count -gt 0) {
+    Add-UpdateFailure 'user-data-preservation'
     Write-Warn2 "以下用户数据被改动（通常不应发生）: $($tampered -join ', ')"
 } else {
     Write-Ok 'models.json / auth.json / lab-mode.flag 均未被触碰'
@@ -348,11 +393,11 @@ if ($tampered.Count -gt 0) {
 # -----------------------------------------------------------------------------
 if (-not $SkipVerify) {
     Write-Step '5/6  官方基准自检'
-    & (Join-Path $ScriptDir 'verify.ps1') -Detailed
-    $verifyExit = $LASTEXITCODE
+    $verifyExit = Invoke-UpdateScript -Path (Join-Path $ScriptDir 'verify.ps1') -Parameters @{ Detailed = $true }
     if ($verifyExit -eq 0) {
         Write-Ok '自检全部通过'
     } else {
+        Add-UpdateFailure 'verify.ps1' $verifyExit
         Write-Warn2 '自检存在未通过项，请查看上方红色标记'
     }
 } else {
@@ -365,7 +410,11 @@ if (-not $SkipVerify) {
 Write-Step '6/6  更新完成报告'
 
 Write-Host "`n================================================================================" -ForegroundColor White
-Write-Host ("  Seep Lab更新完成:  v{0}  ->  v{1}" -f $oldVersion, $newVersion) -ForegroundColor Green
+if ($script:ExitCode -eq 0) {
+    Write-Host ("  Seep Lab更新完成:  v{0}  ->  v{1}" -f $oldVersion, $newVersion) -ForegroundColor Green
+} else {
+    Write-Fail "更新失败：$($script:Failures -join ', ')"
+}
 Write-Host "================================================================================" -ForegroundColor White
 
 # -----------------------------------------------------------------------------
@@ -412,8 +461,8 @@ Write-Host '  本次同步:' -ForegroundColor White
 Write-Host ("    · 逆向技能 {0} 个（Tool\skill 下 {1} 个目录）" -f $skillTotal, $skillDirs.Count) -ForegroundColor Gray
 Write-Host ("    · MCP 工具定义 {0} 个" -f $toolTotal) -ForegroundColor Gray
 Write-Host '    · 提示词 (seep-system.md / AGENTS.md) 与安全扩展' -ForegroundColor Gray
-Write-Host '    · mcp.json 已增量合并（自定义 MCP 条目完整保留）' -ForegroundColor Gray
-Write-Host '    · 内置工具箱与知识库已校验' -ForegroundColor Gray
+Write-Host '    · mcp.json 合并与保留状态见上方步骤结果' -ForegroundColor Gray
+Write-Host '    · 内置工具箱与知识库自检状态见上方步骤结果' -ForegroundColor Gray
 
 if ($capRows.Count -gt 0) {
     Write-Host ''
@@ -459,4 +508,4 @@ if ($script:Warnings.Count -gt 0) {
     Write-Host ""
 }
 
-exit 0
+exit $script:ExitCode
