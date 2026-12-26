@@ -17,9 +17,21 @@ $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Root      = Split-Path -Parent $ScriptDir
 $NormalizedRoot = $Root.Replace('\', '/')
 $ToolDir   = Join-Path $Root 'Tool'
-# 允许用 SEEP_AGENT_DIR 覆盖（隔离部署 / 沙盒测试 / 自定义 agent 根目录）
-$AgentDir  = if ($env:SEEP_AGENT_DIR) { $env:SEEP_AGENT_DIR } else { Join-Path $env:USERPROFILE '.pi\agent' }
-$AgentDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($AgentDir)
+# 在调用目录固定根路径，允许首次安装时目录尚不存在。
+$AgentDir = if ($env:SEEP_AGENT_DIR) {
+    $env:SEEP_AGENT_DIR
+} elseif ($env:PI_CODING_AGENT_DIR) {
+    $env:PI_CODING_AGENT_DIR
+} else {
+    $profileDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { $env:HOME }
+    if ([string]::IsNullOrWhiteSpace($profileDir)) { throw '无法确定用户目录' }
+    Join-Path $profileDir '.pi\agent' -ErrorAction Stop
+}
+if ([string]::IsNullOrWhiteSpace($AgentDir)) { throw 'Agent 目录不能为空白' }
+$provider = $drive = $null
+$AgentDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath(
+    $AgentDir, [ref]$provider, [ref]$drive)
+if ($provider.Name -ne 'FileSystem') { throw 'Agent 目录必须是文件系统路径' }
 $SkillsDir = Join-Path $AgentDir 'skills'
 $ExtDir    = Join-Path $AgentDir 'extensions'
 
@@ -63,6 +75,12 @@ function Resolve-SeepPython {
 }
 
 Write-Host "`n  === Pi Agent 环境配置 ===" -ForegroundColor Cyan
+
+$savedSeepDir = $env:SEEP_AGENT_DIR
+$savedPiDir = $env:PI_CODING_AGENT_DIR
+try {
+    $env:SEEP_AGENT_DIR = $AgentDir
+    $env:PI_CODING_AGENT_DIR = $AgentDir
 
 # 挂载核心 seep MCP
 $seepServerPy = "$NormalizedRoot/Tool/mcp/seep_mcp_server.py"
@@ -173,13 +191,13 @@ if (Test-Path $srcSkills) {
         if ($s.Name -eq 'safe-skills') {
             foreach ($sub in (Get-ChildItem $s.FullName -Directory)) {
                 $dst = Join-Path $SkillsDir $sub.Name
-                if (Test-Path $dst) { Remove-Item $dst -Recurse -Force }
+                if (Test-Path -LiteralPath $dst) { Remove-Item -LiteralPath $dst -Recurse -Force }
                 Copy-Item $sub.FullName $dst -Recurse -Force
             }
-            Write-Ok 'safe-skills 5 组 -> ~/.pi/agent/skills/'
+            Write-Ok "safe-skills 5 组 -> $SkillsDir"
         } elseif ($s.Name -ne 'update') {
             $dst = Join-Path $SkillsDir $s.Name
-            if (Test-Path $dst) { Remove-Item $dst -Recurse -Force }
+            if (Test-Path -LiteralPath $dst) { Remove-Item -LiteralPath $dst -Recurse -Force }
             Copy-Item $s.FullName $dst -Recurse -Force
             Write-Ok "skill: $($s.Name)"
         }
@@ -193,7 +211,7 @@ if (Test-Path $srcSystem) {
     # 存为 seep-system.md 供扩展按会话动态加载，避免替换全局默认提示词污染日常对话
     Copy-Item $srcSystem (Join-Path $AgentDir 'seep-system.md') -Force
     $oldSystem = Join-Path $AgentDir 'SYSTEM.md'
-    if (Test-Path $oldSystem) { Remove-Item $oldSystem -Force }
+    if (Test-Path -LiteralPath $oldSystem) { Remove-Item -LiteralPath $oldSystem -Force }
     Write-Ok "prompt: seep-system.md (会话按需加载)"
 }
 $srcAgents = Join-Path $srcPrompt 'AGENTS.md'
@@ -223,3 +241,7 @@ if (-not $SkipPackages) {
 }
 
 exit 0
+} finally {
+    $env:SEEP_AGENT_DIR = $savedSeepDir
+    $env:PI_CODING_AGENT_DIR = $savedPiDir
+}

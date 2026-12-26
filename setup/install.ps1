@@ -29,8 +29,21 @@ param(
 $ErrorActionPreference = 'Continue'
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Root      = Split-Path -Parent $ScriptDir
-# 允许用 SEEP_AGENT_DIR 覆盖（隔离部署 / 沙盒测试 / 自定义 agent 根目录）
-$AgentDir  = if ($env:SEEP_AGENT_DIR) { $env:SEEP_AGENT_DIR } else { Join-Path $env:USERPROFILE '.pi\agent' }
+# 在调用目录固定根路径，允许首次安装时目录尚不存在。
+$AgentDir = if ($env:SEEP_AGENT_DIR) {
+    $env:SEEP_AGENT_DIR
+} elseif ($env:PI_CODING_AGENT_DIR) {
+    $env:PI_CODING_AGENT_DIR
+} else {
+    $profileDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { $env:HOME }
+    if ([string]::IsNullOrWhiteSpace($profileDir)) { throw '无法确定用户目录' }
+    Join-Path $profileDir '.pi\agent' -ErrorAction Stop
+}
+if ([string]::IsNullOrWhiteSpace($AgentDir)) { throw 'Agent 目录不能为空白' }
+$provider = $drive = $null
+$AgentDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath(
+    $AgentDir, [ref]$provider, [ref]$drive)
+if ($provider.Name -ne 'FileSystem') { throw 'Agent 目录必须是文件系统路径' }
 
 $script:Failed = @()
 
@@ -125,6 +138,13 @@ Write-Host @"
 ================================================================
   工作台物理根目录: $Root
 "@ -ForegroundColor White
+
+$savedSeepDir = $env:SEEP_AGENT_DIR
+$savedPiDir = $env:PI_CODING_AGENT_DIR
+$savedPython = $env:SEEP_PYTHON
+try {
+    $env:SEEP_AGENT_DIR = $AgentDir
+    $env:PI_CODING_AGENT_DIR = $AgentDir
 
 if ($OnlyVerify) {
     & (Join-Path $ScriptDir 'verify.ps1') -Detailed
@@ -287,3 +307,8 @@ Write-Host @"
 "@ -ForegroundColor Cyan
 
 exit ($(if ($script:Failed.Count -eq 0) { 0 } else { 1 }))
+} finally {
+    $env:SEEP_AGENT_DIR = $savedSeepDir
+    $env:PI_CODING_AGENT_DIR = $savedPiDir
+    $env:SEEP_PYTHON = $savedPython
+}

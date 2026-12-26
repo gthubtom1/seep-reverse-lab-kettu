@@ -9,6 +9,29 @@ param(
 
 $ErrorActionPreference = 'Continue'
 
+# 在调用目录固定根路径，允许首次安装时目录尚不存在。
+$AgentDir = if ($env:SEEP_AGENT_DIR) {
+    $env:SEEP_AGENT_DIR
+} elseif ($env:PI_CODING_AGENT_DIR) {
+    $env:PI_CODING_AGENT_DIR
+} else {
+    $profileDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { $env:HOME }
+    if ([string]::IsNullOrWhiteSpace($profileDir)) { throw '无法确定用户目录' }
+    Join-Path $profileDir '.pi\agent' -ErrorAction Stop
+}
+if ([string]::IsNullOrWhiteSpace($AgentDir)) { throw 'Agent 目录不能为空白' }
+$provider = $drive = $null
+$AgentDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath(
+    $AgentDir, [ref]$provider, [ref]$drive)
+if ($provider.Name -ne 'FileSystem') { throw 'Agent 目录必须是文件系统路径' }
+
+$savedSeepDir = $env:SEEP_AGENT_DIR
+$savedPiDir = $env:PI_CODING_AGENT_DIR
+$savedPipBreak = $env:PIP_BREAK_SYSTEM_PACKAGES
+try {
+    $env:SEEP_AGENT_DIR = $AgentDir
+    $env:PI_CODING_AGENT_DIR = $AgentDir
+
 # PEP 668：uv 托管的解释器与多数 Linux 发行版自带 Python 都带 externally-managed 标记，
 # 裸 pip install 会直接以 'error: externally-managed-environment' 退出，导致 mcp 装不上、
 # MCP 服务起不来。本脚本只用于部署本工作台的依赖，覆盖这层保护是预期行为。
@@ -16,8 +39,6 @@ if (-not $env:PIP_BREAK_SYSTEM_PACKAGES) { $env:PIP_BREAK_SYSTEM_PACKAGES = '1' 
 
 function Write-Ok($m)   { Write-Host "    [OK] $m" -ForegroundColor Green }
 function Write-Warn($m) { Write-Host "    [!!] $m" -ForegroundColor Yellow }
-
-$AgentDir = Join-Path $env:USERPROFILE '.pi\agent'
 
 # 解析一个「真的能执行」的解释器。
 # 不能只信 Get-Command python：Windows 上它可能是商店占位别名，或指向已删除 venv 的
@@ -100,3 +121,8 @@ if ($failed.Count -gt 0) {
     exit 1
 }
 exit 0
+} finally {
+    $env:SEEP_AGENT_DIR = $savedSeepDir
+    $env:PI_CODING_AGENT_DIR = $savedPiDir
+    $env:PIP_BREAK_SYSTEM_PACKAGES = $savedPipBreak
+}

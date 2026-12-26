@@ -32,8 +32,17 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 TOOL_DIR="$ROOT/Tool"
 SAFE_DIR="$TOOL_DIR/mcp/Tool/safe"
-# 允许用 SEEP_AGENT_DIR 覆盖（沙盒测试 / 自定义 agent 根目录）
-AGENT_DIR="${SEEP_AGENT_DIR:-$HOME/.pi/agent}"
+# 按调用目录固定相对路径，兼容 Git Bash 盘符和 UNC 路径。
+AGENT_DIR="${SEEP_AGENT_DIR:-${PI_CODING_AGENT_DIR:-${HOME:?无法确定用户目录}/.pi/agent}}"
+if [[ ! "$AGENT_DIR" =~ [^[:space:]] ]]; then
+    echo 'Agent 目录不能为空白' >&2
+    exit 1
+fi
+case "$AGENT_DIR" in
+    /*|[A-Za-z]:[/\\]*|\\\\*) ;;
+    *) AGENT_DIR="$PWD/$AGENT_DIR" ;;
+esac
+export SEEP_AGENT_DIR="$AGENT_DIR" PI_CODING_AGENT_DIR="$AGENT_DIR"
 
 GREEN="\033[1;32m"; RED="\033[1;31m"; YELLOW="\033[1;33m"
 CYAN="\033[1;36m"; WHITE="\033[1;37m"; GRAY="\033[0;37m"; RESET="\033[0m"
@@ -167,7 +176,7 @@ else
 fi
 
 # ---------------------------------------------------------------- 4. mcp.json 安全合并
-step "4/7  备份并安全合并 ~/.pi/agent/mcp.json"
+step "4/7  备份并安全合并 $AGENT_DIR/mcp.json"
 if [ "$SKIP_PI" = 0 ]; then
     merge_py="$SCRIPT_DIR/mcp-merge.py"
     if [ -f "$merge_py" ]; then
