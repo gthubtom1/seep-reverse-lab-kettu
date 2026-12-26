@@ -1,0 +1,263 @@
+"""Offline Windows CLI checks using an isolated installer copy and fake commands."""
+
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+INSTALLER = Path("setup/kettu-bot/install-kettu-bot.ps1")
+
+# Log each argument separately. Never execute a supplied script or import a package.
+PYTHON = r"""@echo off
+>>calls echo [%~nx0]
+if "%~1"=="--version" (
+    >>calls echo --version
+    echo %VERSION_TEXT%
+    exit /b %VERSION_RC%
+)
+if "%~1"=="-c" (
+    >>calls echo %~1
+    >>calls echo %~2
+    if not "%~2"=="import mcp" exit /b 99
+    if exist ready exit /b 0
+    exit /b 1
+)
+if "%~3"=="-c" (
+    >>calls echo %~1
+    >>calls echo %~2
+    >>calls echo %~3
+    >>calls echo %~4
+    exit /b %RUNTIME_RC%
+)
+:log
+if "%~1"=="" exit /b 0
+>>calls echo %~1
+shift
+goto log
+"""
+
+DEPS = r"""
+[IO.File]::WriteAllLines("$PWD\deps", @($env:SEEP_PYTHON, $env:SEEP_AGENT_DIR) + $args)
+Write-Output 'dependency output'
+if ($env:REPAIR -eq 'yes') { New-Item ready -ItemType File | Out-Null }
+exit ([int]$env:DEPS_RC)
+"""
+
+RUNNER = r"""
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+# Hide hard-coded host Python locations even when all simulated candidates fail.
+function Test-Path {
+    param([string]$LiteralPath, [string]$PathType = 'Any')
+    if (-not $LiteralPath.StartsWith("$PWD\", [StringComparison]::OrdinalIgnoreCase)) { return $false }
+    Microsoft.PowerShell.Management\Test-Path @PSBoundParameters
+}
+$options = @{
+    AgentDir = "$PWD\out\agent"
+    SharedSkillsDir = "$PWD\out\shared skills"
+    StateRoot = "$PWD\out\data"
+    SkipIda = $true
+}
+if ($env:EXPLICIT) { $options.Python = $env:EXPLICIT }
+foreach ($flag in $args) { $options[$flag] = $true }
+try { & .\setup\kettu-bot\install-kettu-bot.ps1 @options }
+catch { Write-Host $_.Exception.Message; exit 1 }
+"""
+
+
+class Preflight:
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(dir=ROOT, prefix="py check ")
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.agent = self.root / "out/agent"
+        self.state = self.root / "out/data/state"
+        self.selected = self.root / "my python.cmd"
+        self.fallback = self.root / "bin/python.cmd"
+        for name in ("setup/kettu-bot/pi-extensions/cmd-guard/index.ts",
+                     "setup/kettu-bot/install_shared_skills.py", "Tool/prompts/SYSTEM.md",
+                     "Tool/prompts/AGENTS.md", "Tool/prompts/extensions/stub.ts",
+                     "Tool/skill/stub", "Tool/scripts/tool_inventory.py", "Tool/mcp/seep_mcp_server.py",
+                     "Tool/mcp/Tool/safe/js-reverse-mcp/build/src/index.js", "bin/node.exe"):
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        shutil.copyfile(ROOT / INSTALLER, self.root / INSTALLER)
+        self.selected.write_text(PYTHON, encoding="ascii")
+        fallback = PYTHON.replace("%VERSION_TEXT%", "Python 3.12.1").replace("%VERSION_RC%", "0")
+        self.fallback.write_text(fallback, encoding="ascii")
+        (self.root / "setup/install-python.ps1").write_text(DEPS, encoding="utf-8-sig")
+        (self.root / "run.ps1").write_text(RUNNER, encoding="utf-8-sig")
+        scratch = self.root / "tmp"
+        scratch.mkdir()
+        self.env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR", "ComSpec", "PATHEXT")}
+        self.env.update(PATH=str(self.root / "bin"), USERPROFILE=str(scratch), HOME=str(scratch),
+                        TEMP=str(scratch), TMP=str(scratch), APPDATA=str(scratch), LOCALAPPDATA=str(scratch),
+                        PSModuleAnalysisCachePath=str(scratch / "cache"), POWERSHELL_UPDATECHECK="Off",
+                        POWERSHELL_TELEMETRY_OPTOUT="1", EXPLICIT=str(self.selected),
+                        SEEP_PYTHON=str(self.fallback), VERSION_TEXT="Python 3.11.0", VERSION_RC="0",
+                        RUNTIME_RC="0", DEPS_RC="0", REPAIR="yes")
+
+    def run_cli(self, *flags, error=None, **env):
+        result = subprocess.run([self.shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                                 "-File", "run.ps1", *flags], cwd=self.root, env={**self.env, **env},
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                timeout=20)
+        output = result.stdout.decode("utf-8-sig", errors="replace")
+        log = self.root / "calls"
+        self.calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+        if error:
+            self.assertNotEqual(result.returncode, 0, self.calls)
+            self.assertIn(error, output)
+            self.assertFalse((self.root / "out").exists(), "preflight created installation paths")
+        else:
+            self.assertEqual(result.returncode, 0, output[-550:])
+        return output
+
+    def test_too_old(self):
+        (self.root / "ready").touch()
+        self.run_cli("SkipDeps", "SkipSkills", error="3.11+", VERSION_TEXT="Python 3.10.14")
+        self.assertEqual(self.calls, ["[my python.cmd]", "--version"])
+
+    def test_missing_explicit(self):
+        self.selected.unlink()
+        self.run_cli(error=str(self.selected))
+        self.assertEqual(self.calls, [])
+
+    def test_broken_exit(self):
+        self.run_cli(error="3.11+", VERSION_RC="9")
+        self.assertEqual(self.calls, ["[my python.cmd]", "--version"])
+
+    def test_malformed_version(self):
+        self.run_cli(error="3.11+", VERSION_TEXT="Python 3.11broken")
+
+    def test_version_works_but_runtime_broken(self):
+        self.run_cli("SkipDeps", error="3.11+", RUNTIME_RC="8")
+        self.assertNotIn("import mcp", self.calls)
+
+    def test_auto_skips_invalid(self):
+        (self.root / "ready").touch()
+        self.run_cli("SkipSkills", EXPLICIT="", SEEP_PYTHON=str(self.selected), VERSION_TEXT="Python 3.9.9")
+        self.assertEqual(self.calls[:4], ["[my python.cmd]", "--version", "[python.cmd]", "--version"])
+        self.assertEqual(self.summary()["python"], str(self.fallback))
+
+    def test_auto_exhausted(self):
+        self.fallback.unlink()
+        self.run_cli(error="3.11+", EXPLICIT="", SEEP_PYTHON=str(self.selected), VERSION_RC="1")
+
+    def summary(self):
+        return json.loads((self.state / "install-summary.json").read_text(encoding="utf-8-sig"))
+
+    def check_deps(self):
+        self.assertEqual((self.root / "deps").read_text(encoding="utf-8-sig").splitlines(),
+                         [str(self.selected), str(self.agent)])
+
+    def test_dependency_failure_even_if_repaired(self):
+        self.run_cli("SkipSkills", error="install-python.ps1 返回码 17", DEPS_RC="17")
+        self.check_deps()
+        self.assertEqual(self.calls.count("import mcp"), 1)
+
+    def test_dependency_recheck_fails(self):
+        self.run_cli(error="仍不能 import mcp", REPAIR="no")
+        self.check_deps()
+        self.assertEqual(self.calls.count("import mcp"), 2)
+
+    def test_ready_at_boundary(self):
+        (self.root / "ready").touch()
+        self.run_cli("SkipDeps", "SkipSkills", "SkipInventory")
+        self.assertFalse((self.root / "deps").exists())
+        self.assertIsNone(self.summary()["tool_inventory"])
+        self.assertIn("seep", self.summary()["mcp_services"])
+        self.assertFalse(self.summary()["degraded"])
+
+    def test_no_services(self):
+        (self.root / "bin/node.exe").unlink()
+        output = self.run_cli("SkipDeps", "SkipSkills")
+        self.assertEqual(self.summary()["mcp_services"], [])
+        self.assertIsNone(self.summary()["pi_mcp"])
+        self.assertFalse((self.agent / "mcp.json").exists())
+        self.assertIn("跳过 MCP 登记", output)
+        notes = next(self.state.glob("*.md")).read_text(encoding="utf-8-sig")
+        self.assertIn("跳过 MCP 登记", notes)
+        self.assertNotIn("add_mcp_server", notes)
+
+    def test_auto_prefers_valid_env_without_mcp(self):
+        self.run_cli("SkipDeps", "SkipSkills", EXPLICIT="", SEEP_PYTHON=str(self.selected))
+        self.assertEqual(self.summary()["python"], str(self.selected))
+        self.assertNotIn("[python.cmd]", self.calls)
+
+    def check_missing(self, skip_deps, skip_skills):
+        flags = []
+        if skip_deps:
+            flags.append("SkipDeps")
+        if skip_skills:
+            flags.append("SkipSkills")
+        output = self.run_cli(*flags)
+        agents = (self.agent / "AGENTS.md").read_text(encoding="utf-8-sig")
+        binding = json.loads(next(line for line in agents.splitlines() if line.startswith("{")))
+        self.assertEqual(binding, {"python": str(self.selected), "data_root": str(self.agent),
+                                   "script": str(self.agent / "seep-inventory/tool_inventory.py")})
+        if skip_deps:
+            self.assertFalse((self.root / "deps").exists())
+            self.assertIn("降级", output)
+            self.assertNotIn("=== 安装完成 ===", output)
+        else:
+            self.check_deps()
+        summary = self.summary()
+        self.assertEqual(summary["python"], str(self.selected))
+        expected = ["[my python.cmd]", "--version"]
+        expected += ["[my python.cmd]", "-I", "-B", "-c", "import sys"]
+        expected += ["[my python.cmd]", "-c", "import mcp"] * (1 if skip_deps else 2)
+        manifest = self.state / "shared-skills-manifest.json"
+        if not skip_skills:
+            expected += ["[my python.cmd]", "-I", "-B", str(self.root / INSTALLER.parent / "install_shared_skills.py"),
+                         "--source", str(self.root / "Tool/skill"), "--target", str(self.root / "out/shared skills"),
+                         "--manifest", str(manifest), "--backup-root", str(self.root / "out/data/backups/shared-skills")]
+        self.assertEqual(self.calls, expected)
+        self.assertEqual(summary["shared_skills_manifest"], None if skip_skills else str(manifest))
+        self.assertEqual(summary["degraded"], skip_deps)
+        services = ["seep-js-reverse"] if skip_deps else ["seep", "seep-js-reverse"]
+        self.assertEqual(summary["mcp_services"], services)
+        configs = json.loads((self.state / "kettu-mcp-add.json").read_text(encoding="utf-8-sig"))
+        pi = json.loads((self.agent / "mcp.json").read_text(encoding="utf-8-sig"))["mcpServers"]
+        self.assertEqual(list(configs), services)
+        self.assertEqual(list(pi), services)
+        if not skip_deps:
+            self.assertEqual(pi["seep"]["command"], str(self.selected))
+            self.assertEqual(json.loads(configs["seep"])["mcpServers"]["seep"], pi["seep"])
+        notes = next(self.state.glob("*.md")).read_text(encoding="utf-8-sig")
+        self.assertIn("、".join(services), notes)
+        self.assertNotIn("四项", notes)
+        self.assertEqual("降级" in notes, skip_deps)
+        self.assertEqual("跳过共享技能" in notes, skip_skills)
+
+    def test_skip_deps(self):
+        self.check_missing(True, False)
+
+    def test_skip_both(self):
+        self.check_missing(True, True)
+
+    def test_repair(self):
+        self.check_missing(False, False)
+
+    def test_repair_skip_skills(self):
+        self.check_missing(False, True)
+
+
+@unittest.skipUnless(os.name == "nt" and shutil.which("powershell.exe"), "Windows PowerShell unavailable")
+class WindowsPowerShell(Preflight, unittest.TestCase):
+    shell = shutil.which("powershell.exe")
+
+
+@unittest.skipUnless(os.name == "nt" and shutil.which("pwsh.exe"), "PowerShell 7 on Windows unavailable")
+class PowerShell7(Preflight, unittest.TestCase):
+    shell = shutil.which("pwsh.exe")
+
+
+if __name__ == "__main__":
+    unittest.main()
