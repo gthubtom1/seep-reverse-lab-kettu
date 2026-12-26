@@ -12,6 +12,20 @@
 
 `v1/seep-workbench/current/bot/entry.json`、`resources.json` 和 `seep-kettu*` 属于旧私有部署，轻量版无需补装。若角色仍指向旧入口、摘要缺失或配置不符，保留现场，将版本、路线和脱敏后的差异反馈给维护者。不要复制旧备份或创建空文件来满足旧路径。
 
+## 从零 / 换机 / 格式化后：五步
+
+仓库自带离线二进制与依赖归档（克隆约 560 MB），装的过程不需要联网下载依赖；需要联网的只有 Kettu 自身与可选工具安装。
+
+| 步骤 | 动作 |
+| --- | --- |
+| 1 | `git clone https://github.com/gthubtom1/seep-reverse-lab-kettu.git D:\Project\seep-reverse-lab-kettu` |
+| 2 | `cd D:\Project\seep-reverse-lab-kettu`，然后 `powershell -NoProfile -ExecutionPolicy Bypass -File ./setup/kettu-bot/install-kettu-bot.ps1`。有 IDA 加 `-IdaRoot "<IDA 目录>"`，没有加 `-SkipIda`；要装到别的根就同时给 `-AgentDir`、`-SharedSkillsDir`、`-StateRoot`。 |
+| 3 | 在 Kettu 里新建 Bot：名称头像随意，**handle 填 `seep-orig`**（也可用别的名字，后续用 `-BotHandle` 指过去）。没有建 Bot 的权限时，先跳过本步。 |
+| 4 | `powershell -NoProfile -ExecutionPolicy Bypass -File ./setup/kettu-bot/sync-role.ps1 -BotHandle seep-orig`。脚本写不了 `bots` 目录时，改用 `-PrintRole` 输出角色正文，整段粘贴到 Bot 的角色说明框。 |
+| 5 | 验收：`python -IB fork/accept.py` 退出 0（源码层）；`python -I <agent>/seep-inventory/tool_inventory.py --data-root <agent> list` 有 `radare2`/`jadx`/`apktool`；新开一个会话确认技能与 MCP 可见。 |
+
+不需要联网的说明只对仓库内已有归档成立：`Tool/mcp/Tool/safe/*` 下的 `node_modules.zip`、`venv.zip` 与各 jar 已随仓库提交，安装器校验后直接解压并就地构建。
+
 ## 新电脑安装与交接（#05、#07）
 
 1. **准备安装**。`-AgentDir` 和 `-SharedSkillsDir` 分别默认指向 `%USERPROFILE%\.pi\agent` 和 `%USERPROFILE%\.agents\skills`。Pi 根目录依次采用显式 `-AgentDir`、`SEEP_AGENT_DIR`、`PI_CODING_AGENT_DIR`、默认目录。相对路径按启动目录解析，避免将 Pi、共享和状态根互相嵌套。脚本先检查现有的 Pi 配置。遇到损坏的 JSON、重复键、结构异常或同名服务的启动命令和参数有冲突时会停止。请核对报错文件与备份后再重试。确认版本和参数后，在仓库根运行以下命令。

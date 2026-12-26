@@ -15,7 +15,8 @@ param(
     [string]$BotHandle = 'seep-orig',
     [string]$Role = '',
     [string]$BotsRoot = '',
-    [switch]$DryRun
+    [switch]$DryRun,
+    [switch]$PrintRole
 )
 
 $ErrorActionPreference = 'Stop'
@@ -39,18 +40,41 @@ if (-not (Test-Path -LiteralPath $BotsRoot -PathType Container)) {
 $BEGIN = '<!-- seep:begin -->'
 $END = '<!-- seep:end -->'
 
+if ($PrintRole) {
+    # 没有 Kettu 权限或不想脚本改文件时，直接输出角色正文，粘贴到 Bot 的角色框即可。
+    [Console]::Out.Write([IO.File]::ReadAllText($Role, [Text.Encoding]::UTF8))
+    exit 0
+}
+
 Write-Host "`n>>> 同步 Bot 角色：$BotHandle" -ForegroundColor Cyan
 
 $targets = @()
+$seen = @()
 foreach ($dir in (Get-ChildItem -LiteralPath $BotsRoot -Directory | Sort-Object Name)) {
     $meta = Join-Path $dir.FullName 'bot.json'
     if (-not (Test-Path -LiteralPath $meta -PathType Leaf)) { continue }
     try { $json = [IO.File]::ReadAllText($meta, [Text.Encoding]::UTF8) | ConvertFrom-Json } catch { continue }
     $handle = if ($json.handle) { [string]$json.handle } elseif ($json.id) { [string]$json.id } else { '' }
+    if ($handle) { $seen += ($handle.TrimStart('@') + '  (' + [string]$json.id + ')') }
     if ($handle.TrimStart('@') -ne $BotHandle.TrimStart('@')) { continue }
     $targets += [PSCustomObject]@{ Dir = $dir.FullName; Handle = $handle; Id = [string]$json.id }
 }
-if (-not $targets.Count) { throw "没有 handle 为 $BotHandle 的 Bot，未写入任何文件。" }
+if (-not $targets.Count) {
+    Write-Warn "没有 handle 为 $BotHandle 的 Bot，本次未写入任何文件。"
+    if ($seen.Count) {
+        Write-Info ("本机已有 Bot：" + ($seen -join '；'))
+    } else {
+        Write-Info '本机 Bots 目录下没有可用 Bot。'
+    }
+    Write-Host ''
+    Write-Info '手动创建路线（不需要脚本权限）：'
+    Write-Host '  1) 打开 Kettu → Bots → 新建 Bot（名称、头像随意）'
+    Write-Host "  2) handle 填 $BotHandle（或任意名字，之后用 -BotHandle 指向它）"
+    Write-Host '  3) 保存后任选其一：'
+    Write-Host '     · 重跑本脚本，自动写入 ROLE.md 标记块'
+    Write-Host '     · 或运行 -PrintRole，把输出整段粘贴到 Bot 的角色说明框'
+    exit 2
+}
 
 $body = ([IO.File]::ReadAllText($Role, [Text.Encoding]::UTF8)).TrimEnd()
 foreach ($t in $targets) {
