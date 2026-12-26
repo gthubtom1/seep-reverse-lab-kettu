@@ -65,7 +65,17 @@ $configPython = if ($env:FAIL_PI) { 'Fail-Apply' } else { $env:TEST_PYTHON }
 
     # Change location before all other steps, after the entry point chose its root.
     write("extract-deps.ps1", 'Check-Root\nSet-Location -LiteralPath $PSScriptRoot\nexit 0')
-    for name in ("generate-configs", "install-capabilities", "install-ida", "verify"):
+    write("verify.ps1", r'''
+param([switch]$Detailed)
+Check-Root
+if (-not $Detailed) { throw 'expected detailed verification' }
+Write-Host 'STEP=verify'
+if ($env:FAIL_VERIFY) {
+    $env:SEEP_PYTHON = 'changed by child'
+    exit 17
+}
+''')
+    for name in ("generate-configs", "install-capabilities", "install-ida"):
         write(name + ".ps1", f'Check-Root\nWrite-Host "STEP={name}"\nexit 0')
     write("driver.ps1", r'''
 $ErrorActionPreference = 'Stop'
@@ -96,12 +106,24 @@ foreach ($script in 'install-python.ps1', 'install-pi.ps1', 'install.ps1') {
         $null -ne $env:SEEP_PYTHON -or $null -ne $env:PIP_BREAK_SYSTEM_PACKAGES) { throw "leak at $script" }
 }
 Set-Location -LiteralPath $env:CALLER
+# The verify stub succeeds without exit. Ignore the previous command's status.
+$global:LASTEXITCODE = 29
 & "$PSScriptRoot/install.ps1" -OnlyVerify
 if ($LASTEXITCODE -ne 0 -or $seep -cne $env:SEEP_AGENT_DIR -or $piRoot -cne $env:PI_CODING_AGENT_DIR) { exit 91 }
 $env:FAIL_PI = '1'
 & "$PSScriptRoot/install.ps1"
 if ($LASTEXITCODE -ne 1 -or $seep -cne $env:SEEP_AGENT_DIR -or $piRoot -cne $env:PI_CODING_AGENT_DIR -or
     $null -ne $env:SEEP_PYTHON) { exit 92 }
+Set-Location -LiteralPath $env:CALLER
+$env:FAIL_VERIFY = '1'
+& "$PSScriptRoot/install.ps1" -SkipPi -SkipPython -SkipCapabilities -SkipTools -SkipDsh
+if ($LASTEXITCODE -ne 17 -or $seep -cne $env:SEEP_AGENT_DIR -or $piRoot -cne $env:PI_CODING_AGENT_DIR -or
+    $null -ne $env:SEEP_PYTHON) { exit 93 }
+Set-Location -LiteralPath $env:CALLER
+$env:SEEP_PYTHON = 'original value'
+& "$PSScriptRoot/install.ps1" -OnlyVerify
+if ($LASTEXITCODE -ne 17 -or $seep -cne $env:SEEP_AGENT_DIR -or $piRoot -cne $env:PI_CODING_AGENT_DIR -or
+    $env:SEEP_PYTHON -cne 'original value') { exit 94 }
 exit 0
 ''')
 
@@ -206,8 +228,8 @@ class InstallCases:
         self.assertEqual(result.returncode, 0, output)
         if self.ps:
             steps = Counter(line[5:] for line in output.splitlines() if line.startswith('STEP='))
-            # Two standalone probes, then three venv checks each on success and failure.
-            self.assertEqual(steps, {"venv": 8, "pi": 2, "verify": 2, "generate-configs": 1,
+            # Two standalone probes, two full runs and one environment check with -SkipPi.
+            self.assertEqual(steps, {"venv": 9, "pi": 2, "verify": 4, "generate-configs": 2,
                                      "install-capabilities": 1, "install-ida": 1, "failed-apply": 1}, output)
         for agent in self.agents:
             demo = agent / "skills/demo"
