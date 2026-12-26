@@ -1,5 +1,6 @@
 """Offline regression: every environment and file fixture is disposable."""
 import copy
+import hashlib
 import importlib.util
 import io
 import json
@@ -56,10 +57,248 @@ class SnapshotTests(unittest.TestCase):
             result = SNAPSHOT.main(list(map(str, arguments)))
         return result, output.getvalue()
 
-    def capture(self, out=None):
-        code, output = self.run_main('snapshot', out or self.before)
+    def capture(self, out=None, shared=None):
+        args = ['--shared-root', shared] if shared is not None else []
+        code, output = self.run_main('snapshot', out or self.before, *args)
         self.assertEqual(code, 0, output)
         return json.loads((out or self.before).read_text(encoding='utf-8'))
+
+    def receipt(self, root, entries):
+        root.mkdir(parents=True, exist_ok=True)
+        data = {'schema_version': 1, 'scope': 'pi' if root == self.root else 'shared',
+                'root': os.path.normcase(os.path.realpath(os.path.abspath(root))),
+                'entries': entries}
+        path = root / '.seep-install-receipt.json'
+        path.write_text(json.dumps(data), encoding='utf-8')
+        return path
+
+    @staticmethod
+    def file_entry(content=b'fixture'):
+        return {'kind': 'file', 'sha': hashlib.sha256(content).hexdigest(), 'size': len(content)}
+
+    def assert_rejected(self, *args):
+        original = self.before.read_bytes()
+        code, output = self.run_main('snapshot', self.before, *args)
+        self.assertEqual(code, 2, output)
+        self.assertEqual(self.before.read_bytes(), original)
+        self.assertNotIn('已写出', output)
+
+    def test_legacy_v2_root_priority_and_pi_receipt(self):
+        other = self.base / 'other'
+        other.mkdir()
+        (other / 'tools.json').write_bytes(b'other')
+        with patch.dict(os.environ, PI_CODING_AGENT_DIR=str(other)):
+            legacy = self.capture()
+            self.assertEqual(set(legacy), {'schema_version', 'scope', 'root', 'files'})
+            self.assertEqual(legacy['schema_version'], 2)
+            self.assertEqual(set(legacy['files']), {'AGENTS.md'})
+            del os.environ['SEEP_AGENT_DIR']
+            self.assertEqual(set(self.capture(self.after)['files']), {'tools.json'})
+            self.assertEqual(self.run_main('diff', self.before, self.after)[0], 2)
+            del os.environ['PI_CODING_AGENT_DIR']
+            with patch.object(os.path, 'expanduser', return_value=str(self.base)):
+                self.assertEqual(Path(SNAPSHOT.agent_root()), self.base / '.pi/agent')
+        receipt = self.receipt(self.root, {})
+        self.assertIn(receipt.name, self.capture(self.after)['files'])
+        self.assertEqual(self.run_main('diff', self.before, self.after)[0], 1)
+        (self.root / 'AGENTS.md').unlink()
+        self.assertEqual(set(self.capture()['files']), {receipt.name})
+        receipt.write_bytes(receipt.read_bytes() + b' ')
+        self.capture(self.after)
+        self.assertEqual(self.run_main('diff', self.before, self.after)[0], 1)
+
+    def test_shared_explicit_only_no_listing_or_directory_inheritance(self):
+        shared = self.base / 'shared'
+        receipt = self.receipt(shared, {'empty': {'kind': 'dir'}, 'pkg': {'kind': 'dir'},
+                                        'pkg/item': self.file_entry()})
+        (shared / 'empty').mkdir()
+        (shared / 'pkg').mkdir()
+        (shared / 'pkg/item').write_bytes(b'fixture')
+        ignored = shared / 'pkg/other'
+        ignored.write_bytes(b'private')
+        self.assertNotIn('shared', self.capture())
+        real_scandir, real_open = os.scandir, open
+
+        def guarded_scandir(path):
+            self.assertNotIn(shared, [Path(path), *Path(path).parents])
+            return real_scandir(path)
+
+        def guarded_open(path, *args, **kwargs):
+            if shared in Path(path).parents:
+                self.assertIn(Path(path), (receipt, shared / 'pkg/item'))
+            return real_open(path, *args, **kwargs)
+
+        with patch.object(os, 'scandir', guarded_scandir), patch('builtins.open', guarded_open):
+            rows = self.capture(shared=shared)['shared']['files']
+            self.assertEqual(set(rows), {receipt.name, 'pkg', 'empty', 'pkg/item'})
+            ignored.write_bytes(b'edited')
+            self.capture(self.after, shared)
+            self.assertEqual(self.run_main('diff', self.before, self.after)[0], 0)
+            (shared / 'empty').rmdir()
+            self.capture(self.after, shared)
+            code, output = self.run_main('diff', self.before, self.after)
+            self.assertEqual(code, 1, output)
+            self.assertIn('shared:empty', output)
+
+    def test_both_roots_measure_changes_and_missing_files_independently(self):
+        shared = self.base / 'shared'
+        for root in (self.root, shared):
+            self.receipt(root, {'extra/item': self.file_entry()})
+            (root / 'extra').mkdir()
+            (root / 'extra/item').write_bytes(b'fixture')
+        self.capture(shared=shared)
+        for root in (self.root, shared):
+            item = root / 'extra/item'
+            for label in ('变更', '删除'):
+                with self.subTest(root=root, label=label):
+                    if label == '变更':
+                        item.write_bytes(b'changed')
+                    else:
+                        item.unlink()
+                        item.parent.rmdir()
+                    self.capture(self.after, shared)
+                    code, output = self.run_main('diff', self.before, self.after)
+                    self.assertEqual(code, 1, output)
+                    self.assertIn(label, output)
+                    self.assertIn('extra/item', output)
+                    self.assertEqual('shared:' in output, root == shared)
+            item.parent.mkdir()
+            item.write_bytes(b'fixture')
+
+    def test_shared_roots_must_match_and_be_disjoint(self):
+        shared, other = self.base / 'shared', self.base / 'other'
+        self.receipt(shared, {})
+        self.receipt(other, {})
+        self.capture(shared=shared)
+        self.assertEqual(self.run_main('diff', self.before, self.before)[0], 0)
+        for root in (None, other):
+            self.capture(self.after, root)
+            self.assertEqual(self.run_main('diff', self.before, self.after)[0], 2)
+        for root in (self.base, self.root / 'skills/nested', self.root):
+            self.receipt(root, {})
+            with self.subTest(root=root):
+                self.assert_rejected('--shared-root', root)
+        self.assert_rejected('--shared-root', '')
+
+    def test_missing_or_corrupt_receipt_keeps_previous_output(self):
+        self.capture()
+        shared = self.base / 'shared'
+        shared.mkdir()
+        self.assert_rejected('--shared-root', shared)
+        for root, args in ((shared, ('--shared-root', shared)), (self.root, ())):
+            receipt = self.receipt(root, {})
+            valid = receipt.read_bytes()
+            for raw in (b'{', b'\xff', b'[]', valid.replace(b'"entries":', b'"entries":{},"entries":')):
+                with self.subTest(root=root, raw=raw):
+                    receipt.write_bytes(raw)
+                    self.assert_rejected(*args)
+            for key, value in [('schema_version', True), ('schema_version', 2), ('unknown', 1),
+                               ('scope', 'pi' if root == shared else 'shared'),
+                               ('root', str(self.base)), ('entries', [])]:
+                with self.subTest(root=root, key=key):
+                    data = json.loads(valid)
+                    data[key] = value
+                    receipt.write_text(json.dumps(data), encoding='utf-8')
+                    self.assert_rejected(*args)
+            receipt.unlink()
+            receipt.mkdir()
+            self.assert_rejected(*args)
+
+    def test_receipt_rejects_unsafe_names_and_invalid_rows(self):
+        self.capture()
+        shared = self.base / 'shared'
+        for name in ('', '../outside', '/root', 'x/../y', 'x//y', './item', 'item/',
+                     'C:/item', 'x\\item', 'x:stream', 'x\0y', 'x/.. /y', 'item.',
+                     '.seep-install-receipt.json', 'models.json', 'auth.json',
+                     'settings.json', 'mcp.json'):
+            with self.subTest(name=name):
+                self.receipt(shared, {name: self.file_entry()})
+                self.assert_rejected('--shared-root', shared)
+        for row in (None, {}, {'kind': 'link'}, {'kind': 'dir', 'size': 0}, {'kind': 'file'},
+                    dict(self.file_entry(), size=True), dict(self.file_entry(), size=-1),
+                    dict(self.file_entry(), sha='A' * 64), dict(self.file_entry(), sha='a' * 63),
+                    dict(self.file_entry(), extra=True)):
+            with self.subTest(row=row):
+                self.receipt(shared, {'item': row})
+                self.assert_rejected('--shared-root', shared)
+        self.receipt(shared, {'a': self.file_entry(), 'a/b': self.file_entry()})
+        self.assert_rejected('--shared-root', shared)
+        self.receipt(shared, {'folder': self.file_entry()})
+        (shared / 'folder').mkdir()
+        self.assert_rejected('--shared-root', shared)
+        self.receipt(shared, {'file/child': self.file_entry()})
+        (shared / 'file').write_bytes(b'fixture')
+        self.assert_rejected('--shared-root', shared)
+
+    def test_receipt_output_and_hard_link_protection(self):
+        shared = self.base / 'shared'
+        pi_receipt = self.receipt(self.root, {'extra': self.file_entry(), 'absent': self.file_entry()})
+        item = self.add('extra')
+        shared_receipt = self.receipt(shared, {'item': self.file_entry()})
+        target = shared / 'item'
+        target.write_bytes(b'fixture')
+        self.capture(shared=shared)
+        for path in (pi_receipt, item, shared_receipt, target):
+            original = path.read_bytes()
+            with self.subTest(path=path):
+                self.assertEqual(self.run_main('snapshot', path, '--shared-root', shared)[0], 2)
+                self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(self.run_main('snapshot', self.root / 'absent')[0], 2)
+        self.assertFalse((self.root / 'absent').exists())
+        for path in (pi_receipt, shared_receipt, item, target):
+            link = self.base / 'alias'
+            os.link(path, link)
+            self.assert_rejected('--shared-root', shared)
+            link.unlink()
+
+    def test_reparse_points_at_root_receipt_parent_and_leaf(self):
+        shared = self.base / 'shared'
+        receipt = self.receipt(shared, {'pkg/item': self.file_entry()})
+        parent = shared / 'pkg'
+        parent.mkdir()
+        item = parent / 'item'
+        item.write_bytes(b'fixture')
+        self.capture(shared=shared)
+        real_lstat = os.lstat
+        for linked in (self.root, shared, receipt, parent, item):
+            def fake_lstat(path, *args, **kwargs):
+                info = real_lstat(path, *args, **kwargs)
+                if Path(path) == linked:
+                    return SimpleNamespace(st_mode=info.st_mode, st_file_attributes=0x400,
+                                           st_nlink=1)
+                return info
+
+            with self.subTest(linked=linked), patch.object(os, 'lstat', fake_lstat):
+                self.assert_rejected('--shared-root', shared)
+
+    def test_linked_directory_cannot_redirect_read_or_output(self):
+        shared = self.base / 'shared'
+        self.receipt(shared, {'alias/item': self.file_entry()})
+        outside = self.base / 'other'
+        outside.mkdir()
+        (outside / 'item').write_bytes(b'fixture')
+        self.capture()
+        alias = shared / 'alias'
+        try:
+            alias.symlink_to(outside, target_is_directory=True)
+        except OSError as exc:
+            self.skipTest('directory symlink unavailable: %s' % exc)
+        self.assert_rejected('--shared-root', shared)
+        self.assertEqual(self.run_main('snapshot', alias / 'item')[0], 2)
+        self.assertEqual((outside / 'item').read_bytes(), b'fixture')
+
+    def test_shared_snapshot_rejects_undeclared_rows_and_missing_evidence(self):
+        shared = self.base / 'shared'
+        receipt = self.receipt(shared, {})
+        valid = self.capture(shared=shared)
+        for key, value in [('entries', {'../escape': 'dir'}), ('root', valid['root']),
+                           ('files', {'other': valid['files']['AGENTS.md']}),
+                           ('files', {receipt.name: valid['files']['AGENTS.md'],
+                                      'other': valid['files']['AGENTS.md']})]:
+            doc = copy.deepcopy(valid)
+            doc['shared'][key] = value
+            self.after.write_text(json.dumps(doc), encoding='utf-8')
+            self.assertEqual(self.run_main('diff', self.after, self.after)[0], 2)
 
     def test_unchanged_and_independent_add_modify_delete(self):
         self.capture()
