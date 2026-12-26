@@ -206,6 +206,33 @@
       "acceptance": ["python -B -m unittest discover -s setup -p test_update_dryrun_exit.py -v（14 项，临时根与替身）"],
       "introduction": {"method": "first-add", "expected_commit": "20c7db67fee60092c4252bb0fa4a303517a3b3b7"},
       "remove_when": "上游提供覆盖两种 shell 和根入口的等效离线回归"
+    },
+    {
+      "id": "PI-SNAPSHOT-VALIDITY",
+      "purpose": "校验快照版本、根、范围和指纹，原子写出有效结果。采集失败时终止后续比较，防止沿用旧快照。",
+      "owner": "fork 维护者",
+      "paths": ["setup/dsh-isolated-setup.ps1", "setup/pi-agent-snapshot.py"],
+      "upstream_dependencies": [
+        {"path": "setup/install-pi.ps1", "kind": "file", "trigger": "受管文件清单或默认根改变时核对采集范围"},
+        {"path": "setup/install.sh", "kind": "file", "trigger": "核对脚本写入范围和 agent 根覆盖参数"},
+        {"path": "setup/kettu-bot/install-kettu-bot.ps1", "kind": "file", "trigger": "核对扩展和工具清单的落盘位置"}
+      ],
+      "acceptance": ["python -B -m unittest discover -s setup -p test_pi_agent_snapshot.py -v（13 项）", "临时根核对无漂移返回 0、漂移返回 1、无法验证返回 2。用替身执行 PowerShell 快照片段，核对失败即停和旧文件保护。"],
+      "introduction": {"method": "first-change", "expected_commit": "a62cbb51bf030dcf47ca2c7675a92731f221a95e"},
+      "remove_when": "上游提供等效采集、格式校验和失败中止语义，并通过离线回归"
+    },
+    {
+      "id": "PI-SNAPSHOT-TESTS",
+      "purpose": "用虚构文件、读写故障与快照调用替身验证证据完整性。",
+      "owner": "fork 维护者",
+      "paths": ["setup/test_pi_agent_snapshot.py"],
+      "upstream_dependencies": [
+        {"path": "setup/dsh-isolated-setup.ps1", "kind": "file", "trigger": "快照调用边界或退出码改变时复查片段提取与调用顺序"},
+        {"path": "setup/pi-agent-snapshot.py", "kind": "file", "trigger": "版本、采集范围或错误约定改变时复核样本与预期"}
+      ],
+      "acceptance": ["python -B -m unittest discover -s setup -p test_pi_agent_snapshot.py -v（13 项）"],
+      "introduction": {"method": "first-add", "expected_commit": "a62cbb51bf030dcf47ca2c7675a92731f221a95e"},
+      "remove_when": "上游等效测试覆盖快照格式、采集失败和调用端中止"
     }
   ]
 }
