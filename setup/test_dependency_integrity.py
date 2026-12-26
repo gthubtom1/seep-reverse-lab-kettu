@@ -1,5 +1,6 @@
 """Exercise only temporary installer copies, synthetic ZIPs and fake commands."""
 
+import importlib.util
 import os
 from pathlib import Path
 import shutil
@@ -10,10 +11,10 @@ import tempfile
 import unittest
 from zipfile import ZipFile, ZipInfo
 
-if __package__:
-    from . import test_kettu_python_preflight as fixture
-else:
-    import test_kettu_python_preflight as fixture
+# Python -I deliberately excludes the script directory from the import path.
+spec = importlib.util.spec_from_file_location('fixture', Path(__file__).with_name('test_kettu_python_preflight.py'))
+fixture = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(fixture)
 
 
 NPM = r"""@echo off

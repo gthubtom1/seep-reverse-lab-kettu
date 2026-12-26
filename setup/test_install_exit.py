@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -83,6 +84,24 @@ exit 0''')
         self.assertEqual(steps, ("environment", "extract-deps"), output)
         self.assertIn("[FAIL]", output)
         self.assertNotIn("开工指南", output)
+
+    def test_corrupt_archive_stops_actual_check_at_top_level(self):
+        for script in ('extract-deps.ps1', 'dependency_integrity.py'):
+            shutil.copyfile(SETUP / script, self.setup / script)
+        safe = self.setup.parent / 'Tool/mcp/Tool/safe'
+        package = safe / 'js-reverse-mcp'
+        modules = package / 'node_modules'
+        modules.mkdir(parents=True)
+        (modules / 'mine').write_bytes(b'private')
+        (package / 'node_modules.zip').write_bytes(b'not a ZIP')
+        code, steps, output = self.run_install(SEEP_PYTHON=sys.executable)
+        self.assertNotEqual(code, 0, output)
+        self.assertEqual(steps, ('environment',), output)
+        self.assertIn('extract-deps.ps1', output)
+        self.assertIn('[FAIL]', output)
+        self.assertNotIn('最终校验通过', output)
+        self.assertEqual((modules / 'mine').read_bytes(), b'private')
+        self.assertFalse(list(safe.glob('.deps-*')))
 
     def test_missing_required_script(self):
         (self.setup / "generate-configs.ps1").unlink()
