@@ -1652,6 +1652,23 @@
         "method": "first-add"
       },
       "remove_when": "上游自行提交等价的默认模板，或 Bash 入口改为复用统一配置生成器后。"
+    },
+    {
+      "id": "FORK-V11-DELIVERY",
+      "purpose": "#24 记录 V11 交付的实测证据：C1–C6 的命令、退出码、证据路径与未测项，供后续维护与回退核对。",
+      "owner": "fork 维护者",
+      "paths": [
+        "fork/history/V11-DELIVERY.md"
+      ],
+      "upstream_dependencies": [],
+      "acceptance": [
+        "核对固定字段：交付提交、标签、上一候选、C1–C6 的退出码与证据路径。",
+        "未测项单独列明，不得用离线结果替代真机结论。"
+      ],
+      "introduction": {
+        "method": "first-add"
+      },
+      "remove_when": "项目归档或迁移到新的交付记录体系时。"
     }
   ]
 }
