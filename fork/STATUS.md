@@ -59,7 +59,7 @@ python -IB setup/verify.ps1      # PowerShell；工作台体检，READY/❌
 | `fork/history/V11-DELIVERY.md` | **现状**：C1–C6 实测证据、未测项、回退方式 | 验收/回退 |
 | `fork/history/V10-local.md` | **历史**：V10 候选的“不予签收”结论（当时缺 #09） | 只作历史；#09 已在 V11 修好 |
 | `fork/history/HANDOFF.template.md` | 模板 | 写新交接时用 |
-| `README.md` / `MANUAL/` / `docs/` / `Tool/` | **上游**：原作者的设计与路线（含 DSH、relay 等本 fork 不负责的部分） | 只作上游资料 |
+| `README.md` / `README.zh.md` / `INSTALL.md` / `CHANGELOG.md` / `DSH-PROFILE.md` / `MANUAL/` / `docs/` / `Tool/` | **上游**：原作者的设计与路线（含 DSH、relay、打包等本 fork 不负责的部分）。`CHANGELOG.md` 记的是上游版本，不记本 fork 的改动 | 只作上游资料；本 fork 的改动看 `fork/changes.json` |
 
 ## 六、已知未测（不要当成已支持）
 
