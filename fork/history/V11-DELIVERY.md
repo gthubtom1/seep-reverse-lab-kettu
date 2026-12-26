@@ -98,3 +98,14 @@ python -IB setup/install_receipt.py recover --scope pi --agent "C:\Users\toti\.p
 ```
 
 代码回退不等同于配置恢复；恢复前先核对备份目录与批次后缀。
+
+## 追加 · Bot 角色与同步（R5）
+
+交付后追加两个提交，不改引擎、不新增验收项：
+
+| 提交 | 内容 |
+| --- | --- |
+| `88acd85` | 归档本记录并登记 `FORK-V11-DELIVERY` |
+| `8b271bd` | 重写 `setup/kettu-bot/bot-role.md`（判权归属 → 判定点清单 → 三段式派活 → 措辞对照 → 模型路由 → 拒答攀登），新增 `setup/kettu-bot/sync-role.ps1` 并登记 `KETTU-ROLE-SYNC`；两份安装说明同步补一条角色同步步骤 |
+
+角色同步实测：目标 `seep-orig`（`bot-bf3d9563d33c`），`ROLE.md` 97 行，只含一份 `<!-- seep:begin/end -->` 标记块，替换前备份 `ROLE.md.bak-20261226-231632`；重复运行输出"已是当前版本，未重写"。标签 `v1.0.1-1.15.0-20261226` 指向 `8b271bd`。
