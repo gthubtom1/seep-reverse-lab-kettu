@@ -290,6 +290,7 @@ def sync_single_upstream(
     if check_only:
         if previous == remote_sha:
             return False, 'UNVERIFIED_LEGACY'
+        print(f'CHECKED_UPDATE={remote_sha}')
         return True, 'UPDATE_AVAILABLE'
 
     # 2. 临时沙盒浅克隆
@@ -471,7 +472,7 @@ def main():
             print("  [*] 检查结论: 检测到上游仓库有新版本发布，可运行同步指令合并。")
             sys.exit(2)
         else:
-            print("  [+] 检查结论: 所有上游镜像均为最新版本，无需同步。")
+            print("  [+] 检查结论: 所选镜像文件与记录一致，无需同步。")
             sys.exit(0)
     else:
         print(f"  [+] 结论: 上游隔离同步处理完成！ (变更状态: {'有更新并入' if any_updated else '保持现状'})")
