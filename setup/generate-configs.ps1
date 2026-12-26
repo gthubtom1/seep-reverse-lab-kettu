@@ -36,10 +36,14 @@ function Write-IfChanged {
     )
     # .gitattributes 规定 *.json / *.yaml 以 LF 归档；here-string 自带 CRLF，先归一化
     $normalized = $Content -replace "`r`n", "`n"
+    if ($PrintOnly) {
+        Write-Host $normalized
+        return
+    }
     if (Test-Path -LiteralPath $Path) {
         try {
             $existing = [System.IO.File]::ReadAllText($Path, [System.Text.Encoding]::UTF8)
-            if (($existing -replace "`r`n", "`n") -eq $normalized) {
+            if (($existing -replace "`r`n", "`n") -ceq $normalized) {
                 Write-Host "  [=] 内容未变化，跳过写入: $Path" -ForegroundColor DarkGray
                 return
             }
@@ -132,8 +136,8 @@ if ($DshSkills -eq 'all') {
     $dshYaml = $dshYaml.TrimEnd() + "`n`n" + $dshSkillsCore.TrimEnd()
 }
 $dshDest = Join-Path (Join-Path $Root 'setup') 'cordis.generated.yml'
+Write-IfChanged -Path $dshDest -Content $dshYaml
 if (-not $PrintOnly) {
-    Write-IfChanged -Path $dshDest -Content $dshYaml
     Write-Host "  [√] 已生成: $dshDest (顶层采用官方 - insert: 语法)" -ForegroundColor Green
 }
 
@@ -146,17 +150,21 @@ if (-not $PrintOnly) {
 Write-Host "`n[2/2] 在项目根生成 AGENTS.md（DSH 自动读取的指令入口）..." -ForegroundColor White
 $agentsSrc = Join-Path $ToolDir 'prompts\AGENTS.md'
 $agentsDest = Join-Path $Root 'AGENTS.md'
-if (Test-Path $agentsSrc) {
+if (Test-Path -LiteralPath $agentsSrc -PathType Leaf) {
     $agentsBody = [System.IO.File]::ReadAllText($agentsSrc, [System.Text.Encoding]::UTF8)
     Write-IfChanged -Path $agentsDest -Content $agentsBody
-    Write-Host "  [√] 已生成: $agentsDest" -ForegroundColor Green
+    if (-not $PrintOnly) {
+        Write-Host "  [√] 已生成: $agentsDest" -ForegroundColor Green
+    }
 }
 else {
     Write-Host "  [!!] 缺少 Tool/prompts/AGENTS.md，跳过" -ForegroundColor Yellow
 }
 
-Write-Host "`n================================================================================" -ForegroundColor Cyan
-Write-Host "  🎉 DSH 配置文件生成完毕！" -ForegroundColor Green
-Write-Host "  - 推荐装法：python setup/dsh-plugin-setup.py（装插件包，运行时自动挂 MCP）" -ForegroundColor White
-Write-Host "  - 旧路线   ：python setup/dsh-merge.py --profile web（把 cordis.generated.yml 拼进 profile）" -ForegroundColor White
-Write-Host "================================================================================" -ForegroundColor Cyan
+if (-not $PrintOnly) {
+    Write-Host "`n================================================================================" -ForegroundColor Cyan
+    Write-Host "  🎉 DSH 配置文件生成完毕！" -ForegroundColor Green
+    Write-Host "  - 推荐装法：python setup/dsh-plugin-setup.py（装插件包，运行时自动挂 MCP）" -ForegroundColor White
+    Write-Host "  - 旧路线   ：python setup/dsh-merge.py --profile web（把 cordis.generated.yml 拼进 profile）" -ForegroundColor White
+    Write-Host "================================================================================" -ForegroundColor Cyan
+}

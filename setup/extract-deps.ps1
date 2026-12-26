@@ -1,31 +1,36 @@
 ﻿#Requires -Version 5.1
-<#
-  首次运行：解压 node_modules.zip / venv.zip（从 GitHub clone 后执行一次）
-  用法：powershell -ExecutionPolicy Bypass -File .\extract-deps.ps1
-#>
-$ErrorActionPreference = 'Continue'
-$ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$Root      = Split-Path -Parent $ScriptDir
-$SafeDir   = Join-Path $Root 'Tool\mcp\Tool\safe'
+# 校验离线 ZIP 与已有文件，缺失时只补齐缺项。调用方检查 $LASTEXITCODE。
+[CmdletBinding()]
+param([string]$Python = '')
 
-$zips = @(
-    @{ Zip = "$SafeDir\js-reverse-mcp\node_modules.zip";  Dest = "$SafeDir\js-reverse-mcp\node_modules" }
-    @{ Zip = "$SafeDir\playwright-mcp\node_modules.zip";  Dest = "$SafeDir\playwright-mcp\node_modules" }
-    @{ Zip = "$SafeDir\ida-pro-mcp\venv.zip";            Dest = "$SafeDir\ida-pro-mcp\.venv" }
-)
-
-foreach ($z in $zips) {
-    $name = (Split-Path $z.Dest -Leaf)
-    if (Test-Path $z.Dest) {
-        Write-Host "  [SKIP] $name (已存在)" -ForegroundColor Green
-        continue
+$ErrorActionPreference = 'Stop'
+try {
+    if (-not $Python) {
+        $agent = if ($env:SEEP_AGENT_DIR) { $env:SEEP_AGENT_DIR }
+                 elseif ($env:PI_CODING_AGENT_DIR) { $env:PI_CODING_AGENT_DIR }
+                 else { Join-Path $env:USERPROFILE '.pi\agent' }
+        $onPath = Get-Command python -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        foreach ($candidate in @($env:SEEP_PYTHON, (Join-Path $agent 'seep-venv\Scripts\python.exe'),
+                                (Join-Path $agent 'seep-venv/bin/python'), $onPath.Source)) {
+            if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+                $Python = $candidate
+                break
+            }
+        }
     }
-    if (-not (Test-Path $z.Zip)) {
-        Write-Host "  [WARN] $name.zip 不存在" -ForegroundColor Yellow
-        continue
+    if (-not $Python) { throw '离线文件校验需要 Python 3.11+，请设置 SEEP_PYTHON。' }
+    $helper = Join-Path $PSScriptRoot 'dependency_integrity.py'
+    $result = & $Python -I -B $helper
+    if ($LASTEXITCODE -ne 0 -or $result -isnot [string] -or $result -cnotmatch '^OK ([0-9]+)$') {
+        throw "离线文件校验失败，返回码 $LASTEXITCODE。"
     }
-    Write-Host "  [..] 解压 $name ..." -NoNewline
-    Expand-Archive -Path $z.Zip -DestinationPath $z.Dest -Force
-    Write-Host " 完成" -ForegroundColor Green
+    if ($Matches[1] -eq '0') {
+        Write-Host '  [SKIP] 离线依赖已逐项校验，跳过解压。' -ForegroundColor Green
+    } else {
+        Write-Host "  [OK] 离线依赖校验通过，补齐 $($Matches[1]) 个文件。" -ForegroundColor Green
+    }
+    exit 0
+} catch {
+    Write-Host "  [FAIL] $($_.Exception.Message)" -ForegroundColor Red
+    exit 1
 }
-Write-Host "`n  解压完毕。现在工具可用。" -ForegroundColor Cyan

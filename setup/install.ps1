@@ -2,7 +2,7 @@
 <#
   Seep 逆向工程工作台 —— 一键安装总控 (加强交互与无损部署版)
   包含：
-    1. 解压离线依赖 (node_modules.zip)
+    1. 检查运行环境，校验并按需解压离线依赖 (node_modules.zip)
     2. Python 协议依赖安装
     3. DSH 配置生成（Pi 的接线在单独的 install-pi.ps1）
     4. 外部能力包（Web 取证 / Android 工具箱 / 可选扫描器）
@@ -29,8 +29,21 @@ param(
 $ErrorActionPreference = 'Continue'
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Root      = Split-Path -Parent $ScriptDir
-# 允许用 SEEP_AGENT_DIR 覆盖（隔离部署 / 沙盒测试 / 自定义 agent 根目录）
-$AgentDir  = if ($env:SEEP_AGENT_DIR) { $env:SEEP_AGENT_DIR } else { Join-Path $env:USERPROFILE '.pi\agent' }
+# 在调用目录固定根路径，允许首次安装时目录尚不存在。
+$AgentDir = if ($env:SEEP_AGENT_DIR) {
+    $env:SEEP_AGENT_DIR
+} elseif ($env:PI_CODING_AGENT_DIR) {
+    $env:PI_CODING_AGENT_DIR
+} else {
+    $profileDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { $env:HOME }
+    if ([string]::IsNullOrWhiteSpace($profileDir)) { throw '无法确定用户目录' }
+    Join-Path $profileDir '.pi\agent' -ErrorAction Stop
+}
+if ([string]::IsNullOrWhiteSpace($AgentDir)) { throw 'Agent 目录不能为空白' }
+$provider = $drive = $null
+$AgentDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath(
+    $AgentDir, [ref]$provider, [ref]$drive)
+if ($provider.Name -ne 'FileSystem') { throw 'Agent 目录必须是文件系统路径' }
 
 $script:Failed = @()
 
@@ -54,6 +67,32 @@ function Write-Info($msg) {
     Write-Host "    [..] $msg" -ForegroundColor DarkGray
 }
 
+function Invoke-InstallStep {
+    param([string]$Name, [hashtable]$Parameters = @{}, [switch]$Optional)
+
+    $ErrorActionPreference = 'Stop'
+    try {
+        # 没有显式 exit 的 .ps1 会沿用上一个命令的退出码。必须重置全局自动变量，避免局部同名变量遮蔽结果。
+        $global:LASTEXITCODE = 0
+        & (Join-Path $ScriptDir $Name) @Parameters
+        $succeeded = $?
+        $code = $global:LASTEXITCODE
+        if ($succeeded -and $code -eq 0) { return }
+        if ($code -eq 0) { $code = 1 }
+        $reason = "退出码 $code"
+    } catch {
+        $code = 1
+        $reason = $_.Exception.Message
+    }
+
+    if ($Optional) {
+        Write-Warn "可选步骤 $Name 失败：$reason"
+        return
+    }
+    Write-Err "$Name 失败，已停止后续步骤：$reason"
+    exit $code
+}
+
 function Test-Environment {
     Write-Step '检测基础运行环境'
 
@@ -71,17 +110,20 @@ function Test-Environment {
         )) { if (Test-Path -LiteralPath $v) { $pyCands += $v } }
     $pyOnPath = Get-Command python -ErrorAction SilentlyContinue
     if ($pyOnPath) { $pyCands += $pyOnPath.Source }
+    $pythonReady = $false
     foreach ($c in ($pyCands | Select-Object -Unique)) {
         if (-not (Test-Path -LiteralPath $c)) { continue }
         $ver = (& $c --version 2>&1 | Out-String).Trim()
-        if ($LASTEXITCODE -eq 0 -and $ver -match '^Python \d+\.\d+') {
+        if ($LASTEXITCODE -eq 0 -and $ver -match '^Python (\d+\.\d+)(?:\.|$)' -and
+            [version]$Matches[1] -ge [version]'3.11') {
             Write-Ok "Python 可用: $ver ($c)"
             $env:SEEP_PYTHON = $c
+            $pythonReady = $true
             break
         }
         Write-Warn "跳过不可用的 Python 候选: $c -> $ver"
     }
-    if (-not $env:SEEP_PYTHON -or -not (Test-Path -LiteralPath $env:SEEP_PYTHON)) {
+    if (-not $pythonReady) {
         Write-Err '未找到可用的 Python。请安装 Python 3.11+，或用 SEEP_PYTHON 指定解释器路径'
         $script:Failed += 'Python'
     }
@@ -90,7 +132,8 @@ function Test-Environment {
     $node = Get-Command node -ErrorAction SilentlyContinue
     if ($node) {
         $ver = & node --version 2>&1
-        Write-Ok "Node.js 可用: $ver"
+        if ($? -and $LASTEXITCODE -eq 0) { Write-Ok "Node.js 可用: $ver" }
+        else { Write-Warn "Node.js 版本检测失败，跳过：$ver" }
     } else {
         Write-Warn '未找到 Node.js（可选，用于 JS 逆向与 Playwright 自动化）'
     }
@@ -99,7 +142,8 @@ function Test-Environment {
     $git = Get-Command git -ErrorAction SilentlyContinue
     if ($git) {
         $ver = & git --version 2>&1
-        Write-Ok "Git 可用: $ver"
+        if ($? -and $LASTEXITCODE -eq 0) { Write-Ok "Git 可用: $ver" }
+        else { Write-Warn "Git 版本检测失败，跳过：$ver" }
     } else {
         Write-Warn '未找到 Git'
     }
@@ -126,16 +170,16 @@ Write-Host @"
   工作台物理根目录: $Root
 "@ -ForegroundColor White
 
-if ($OnlyVerify) {
-    & (Join-Path $ScriptDir 'verify.ps1') -Detailed
-    exit $LASTEXITCODE
-}
+$savedSeepDir = $env:SEEP_AGENT_DIR
+$savedPiDir = $env:PI_CODING_AGENT_DIR
+$savedPython = $env:SEEP_PYTHON
+try {
+    $env:SEEP_AGENT_DIR = $AgentDir
+    $env:PI_CODING_AGENT_DIR = $AgentDir
 
-# 首次部署：解压 node_modules（GitHub clone 后只需一次）
-if (-not (Test-Path (Join-Path $Root 'Tool\mcp\Tool\safe\js-reverse-mcp\node_modules')) -or
-    -not (Test-Path (Join-Path $Root 'Tool\mcp\Tool\safe\playwright-mcp\node_modules'))) {
-    Write-Step '解压离线依赖包（首次部署）'
-    & (Join-Path $ScriptDir 'extract-deps.ps1')
+if ($OnlyVerify) {
+    Invoke-InstallStep 'verify.ps1' @{ Detailed = $true }
+    exit 0
 }
 
 Test-Environment
@@ -146,21 +190,27 @@ if ($script:Failed.Count -gt 0) {
     exit 1
 }
 
+# 目录存在时也要校验文件完整性，由解压脚本判断是否需要修复。
+Write-Step '校验并按需解压离线依赖包'
+Invoke-InstallStep 'extract-deps.ps1'
+
 if (-not $SkipPython) {
     Write-Step '安装 Python 协议依赖'
-    & (Join-Path $ScriptDir 'install-python.ps1')
-    if ($LASTEXITCODE -ne 0) { $script:Failed += 'python-deps' }
+    Invoke-InstallStep 'install-python.ps1'
+} else {
+    Write-Info '跳过 Python 依赖安装 (-SkipPython)'
 }
 
 if (-not $SkipPi) {
     Write-Step '配置 Pi Agent 环境 (增量合并 mcp.json 与 settings.json)'
-    & (Join-Path $ScriptDir 'install-pi.ps1')
-    if ($LASTEXITCODE -ne 0) { $script:Failed += 'pi' }
+    Invoke-InstallStep 'install-pi.ps1'
+} else {
+    Write-Info '跳过 Pi 配置 (-SkipPi)'
 }
 
 # 生成 DSH 需要的配置文件与指令入口（Pi 由 install-pi.ps1 负责）
 Write-Step '生成 DSH 配置 (cordis.generated.yml / AGENTS.md)'
-& (Join-Path $ScriptDir 'generate-configs.ps1') -DshSkills $DshSkills
+Invoke-InstallStep 'generate-configs.ps1' @{ DshSkills = $DshSkills }
 
 # -----------------------------------------------------------------------------
 # DeepSeek Harness：~/.dsh 存在时才挂载，避免给没装 DSH 的用户制造无关步骤
@@ -205,6 +255,8 @@ if (-not $SkipDsh) {
     else {
         Write-Info "未检测到 DSH（$dshHome），跳过；装了 DSH 后重跑本脚本即可自动挂载"
     }
+} else {
+    Write-Info '跳过 DSH 挂载 (-SkipDsh)'
 }
 
 # -----------------------------------------------------------------------------
@@ -224,12 +276,7 @@ if (-not $SkipCapabilities) {
         if ($capOnly.Count -eq 0) { $capOnly = @('auto') }
 
         Write-Step "补齐外部能力包（$(($capOnly -join ', '))）"
-        try {
-            & $capScript -Only $capOnly 2>&1 | ForEach-Object { Write-Host "    $_" -ForegroundColor DarkGray }
-        }
-        catch {
-            Write-Warn "能力包步骤异常：$($_.Exception.Message)（不影响工作台其余功能）"
-        }
+        Invoke-InstallStep 'install-capabilities.ps1' @{ Only = $capOnly } -Optional
         if ($capOnly -contains 'auto') {
             Write-Host '    [..] 提示：ffmpeg / frida / APKiD 需要下载或装包，默认不装。' -ForegroundColor DarkGray
             Write-Host '         一条命令全补：powershell -File setup\install-capabilities.ps1 -Only all' -ForegroundColor DarkGray
@@ -238,6 +285,8 @@ if (-not $SkipCapabilities) {
     else {
         Write-Warn "未找到 setup\install-capabilities.ps1，跳过能力包步骤"
     }
+} else {
+    Write-Info '跳过能力包安装 (-SkipCapabilities)'
 }
 
 if (-not $SkipTools) {
@@ -245,12 +294,13 @@ if (-not $SkipTools) {
     $idaParams = @{}
     if ($IdaRoot -ne '') { $idaParams['IdaRoot'] = $IdaRoot }
     if (-not $NonInteractive) { $idaParams['Interactive'] = $true }
-    & (Join-Path $ScriptDir 'install-ida.ps1') @idaParams
-    # IDA 缺失不算失败（有免费 Radare2 替代路线）
+    Invoke-InstallStep 'install-ida.ps1' $idaParams -Optional
+} else {
+    Write-Info '跳过 IDA 配置 (-SkipTools)'
 }
 
 Write-Step '执行官方基准完备性自检 (verify.ps1 -Detailed)'
-& (Join-Path $ScriptDir 'verify.ps1') -Detailed
+Invoke-InstallStep 'verify.ps1' @{ Detailed = $true }
 
 # DSH 装了才跑 DSH 专属完整度（6 组 22 项 100 分）——
 # verify.ps1 查的是仓库资产本身，DSH 的接线是否到位是另一张表。
@@ -259,18 +309,18 @@ if ((Test-Path $dshHomeForScore) -and (Test-Path (Join-Path $ScriptDir 'verify-d
     Write-Step 'DSH 接线完整度评分 (verify-dsh.py)'
     $dshScorePy = if ($env:SEEP_PYTHON) { $env:SEEP_PYTHON } else { $script:VerifyPython }
     if (-not $dshScorePy) { $dshScorePy = 'python' }
-    $scoreOut = & $dshScorePy (Join-Path $ScriptDir 'verify-dsh.py') 2>&1
-    $scoreOut | ForEach-Object { Write-Host "  $_" -ForegroundColor DarkGray }
-    if ($LASTEXITCODE -ne 0) { Write-Warn 'DSH 完整度未满分，看上面的缺失清单（不阻塞其它 Agent）' }
+    try {
+        $scoreOut = & $dshScorePy (Join-Path $ScriptDir 'verify-dsh.py') 2>&1
+        $scoreOut | ForEach-Object { Write-Host "  $_" -ForegroundColor DarkGray }
+        if ($LASTEXITCODE -ne 0) { Write-Warn 'DSH 完整度未满分，看上面的缺失清单（不阻塞其它 Agent）' }
+    } catch {
+        Write-Warn "DSH 评分失败：$($_.Exception.Message)"
+    }
 }
 
 # ---------------------------------------------------------------- 总结
 Write-Host "`n=================================================================" -ForegroundColor White
-if ($script:Failed.Count -eq 0) {
-    Write-Host '  🎉 恭喜！Seep Lab全套组件已部署完成！' -ForegroundColor Green
-} else {
-    Write-Host "  [!!] 部分非关键步骤失败: $($script:Failed -join ', ')" -ForegroundColor Yellow
-}
+Write-Host '  本次安装的必要步骤已完成，最终校验通过。' -ForegroundColor Green
 Write-Host "=================================================================" -ForegroundColor White
 
 Write-Host @"
@@ -281,4 +331,9 @@ Write-Host @"
 
 "@ -ForegroundColor Cyan
 
-exit ($(if ($script:Failed.Count -eq 0) { 0 } else { 1 }))
+exit 0
+} finally {
+    $env:SEEP_AGENT_DIR = $savedSeepDir
+    $env:PI_CODING_AGENT_DIR = $savedPiDir
+    $env:SEEP_PYTHON = $savedPython
+}

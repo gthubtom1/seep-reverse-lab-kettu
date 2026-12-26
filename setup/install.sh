@@ -1,21 +1,19 @@
-﻿#!/usr/bin/env bash
+#!/usr/bin/env bash
 # ==============================================================================
 # Seep Reverse Lab — Linux / macOS 一键部署（Installer）
 # ==============================================================================
 # 与 setup/install.ps1 行为对齐的 7 步流程：
 #   1. 环境探测（python3 / node / radare2）
-#   2. 解压离线依赖 + 赋执行权限
-#   3. 安装 Python mcp 协议库（PEP 668 兜底）
-#   4. 备份 + 安全增量合并 ~/.pi/agent/mcp.json（不再整体覆盖）
-#   5. 同步技能（先删后拷）/ 提示词 / 扩展
+#   2. 预检普通文件和 mcp.json（可通过 SEEP_MCP_TEMPLATE 指定文件）
+#   3. 校验离线依赖 + 赋执行权限
+#   4. 安装 Python mcp 协议库（PEP 668 兜底）
+#   5. 同批备份并写入配置、技能、提示词和扩展
 #   6. 生成 DSH 配置（cordis.generated.yml / AGENTS.md）
 #   7. 可选：补齐外部能力包
 #
 # 关键修正（相对旧版）
 #   · 旧版 `sed template > mcp.json` 会**整体覆盖**，用户自加 MCP 与 playwright
-#     token 直接丢失，且没有备份。现在改走 setup/mcp-merge.py：备份 + 只 upsert
-#     工作台托管的条目。
-#   · 技能同步改为「先删后拷」，避免上游删掉的文件在本地残留。
+#     token 直接丢失。现在用 mcp-merge.py 只读预检，由 install_receipt.py 统一写入。
 #   · 补上 PEP 668 兜底，uv 托管的解释器不再必然失败。
 #
 # 用法：
@@ -26,13 +24,27 @@
 # ==============================================================================
 
 set -u
+set -o pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 TOOL_DIR="$ROOT/Tool"
 SAFE_DIR="$TOOL_DIR/mcp/Tool/safe"
-# 允许用 SEEP_AGENT_DIR 覆盖（沙盒测试 / 自定义 agent 根目录）
-AGENT_DIR="${SEEP_AGENT_DIR:-$HOME/.pi/agent}"
+# 按调用目录固定相对路径，兼容 Git Bash 盘符和 UNC 路径。
+AGENT_DIR="${SEEP_AGENT_DIR:-${PI_CODING_AGENT_DIR:-${HOME:?无法确定用户目录}/.pi/agent}}"
+if [[ ! "$AGENT_DIR" =~ [^[:space:]] ]]; then
+    echo 'Agent 目录不能为空白' >&2
+    exit 1
+fi
+case "$AGENT_DIR" in
+    /*|[A-Za-z]:[/\\]*|\\\\*) ;;
+    *) AGENT_DIR="$PWD/$AGENT_DIR" ;;
+esac
+# Git Bash 对含方括号的参数可能跳过自动转换，Windows Python 会把 /d/... 当作当前盘下的 d 目录。
+if [[ ( "$OSTYPE" == msys* || "$OSTYPE" == cygwin* ) && "$AGENT_DIR" == /[A-Za-z]/* ]]; then
+    AGENT_DIR="${AGENT_DIR:1:1}:${AGENT_DIR:2}"
+fi
+export SEEP_AGENT_DIR="$AGENT_DIR" PI_CODING_AGENT_DIR="$AGENT_DIR"
 
 GREEN="\033[1;32m"; RED="\033[1;31m"; YELLOW="\033[1;33m"
 CYAN="\033[1;36m"; WHITE="\033[1;37m"; GRAY="\033[0;37m"; RESET="\033[0m"
@@ -49,7 +61,11 @@ while [ $# -gt 0 ]; do
         --skip-dsh)          SKIP_DSH=1; shift ;;
         # DSH 的 skill 图层：默认开启（与 pi 对齐）；--no-dsh-skills 关掉以省上下文
         --no-dsh-skills)     DSH_SKILLS=none; shift ;;
-        --dsh-skills)        DSH_SKILLS="$2"; shift 2 ;;
+        --dsh-skills)
+            if [ $# -lt 2 ] || { [ "$2" != all ] && [ "$2" != none ]; }; then
+                echo "--dsh-skills requires all or none" >&2; exit 2
+            fi
+            DSH_SKILLS="$2"; shift 2 ;;
         -h|--help)           sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "未知参数: $1" >&2; exit 2 ;;
     esac
@@ -62,6 +78,12 @@ info() { echo -e "    ${GRAY}[..]${RESET} $1"; }
 err()  { echo -e "    ${RED}[FAIL]${RESET} $1"; }
 
 FAILED=()
+OPTIONAL=()
+SKIPPED=()
+[ "$SKIP_PYTHON" = 0 ] || SKIPPED+=("python")
+[ "$SKIP_PI" = 0 ] || SKIPPED+=("pi")
+[ "$SKIP_CAPABILITIES" = 0 ] || SKIPPED+=("capabilities")
+[ "$SKIP_DSH" = 0 ] || SKIPPED+=("dsh")
 
 echo -e "${CYAN}================================================================================${RESET}"
 echo -e "${CYAN}          Seep Reverse Lab — Linux/macOS 部署管线 (Installer)${RESET}"
@@ -104,119 +126,87 @@ if [ -z "$PY_BIN" ]; then
     err "未检测到可执行的 Python 3.11+，请先安装（或用 SEEP_PYTHON 指定）"
     exit 1
 fi
-ok "Python: $("$PY_BIN" --version 2>&1) ($PY_BIN)"
+if ! pyversion="$("$PY_BIN" --version 2>&1)" || [[ ! "$pyversion" =~ ^Python[[:space:]]+3\.([0-9]+)(\.|[[:space:]]|$) ]] || (( 10#${BASH_REMATCH[1]} < 11 )); then
+    err "Python 需要 3.11+，解释器版本校验失败"
+    exit 1
+fi
+ok "Python: $pyversion ($PY_BIN)"
 
 if command -v node >/dev/null 2>&1; then
     ok "Node.js: $(node --version 2>/dev/null)"
 else
     warn "未找到 Node.js（可选，用于 JS 逆向与 Playwright 自动化）"
+    OPTIONAL+=("node-missing")
 fi
 
 if [ -d "$TOOL_DIR/mcp" ] && [ -d "$TOOL_DIR/skill" ]; then
-    ok "内置离线逆向工具箱完整"
+    info "已找到安装源目录，待校验内容"
 else
     err "Tool/ 目录不完整，请在仓库根目录运行本脚本"
     exit 1
 fi
 
-# ---------------------------------------------------------------- 2. 解压
-step "2/7  解压内置离线依赖 + 赋执行权限"
-for mod in js-reverse-mcp playwright-mcp; do
-    target="$SAFE_DIR/$mod/node_modules"
-    zipf="$SAFE_DIR/$mod/node_modules.zip"
-    if [ ! -d "$target" ] && [ -f "$zipf" ]; then
-        info "解压 $mod ..."
-        if unzip -q "$zipf" -d "$SAFE_DIR/$mod/" 2>/dev/null; then
-            ok "$mod 依赖解压就绪"
-        else
-            warn "$mod 解压失败（缺 unzip 或压缩包损坏）"
-        fi
-    else
-        ok "$mod 依赖目录已存在"
+protect_pi_files() {
+    local result
+    if ! result="$("$PY_BIN" -IB "$SCRIPT_DIR/install_receipt.py" pi --agent "$AGENT_DIR" --source "$TOOL_DIR" "$@")" ||
+       [[ "${result%$'\r'}" != OK ]]; then
+        err "Pi 配置与普通文件保护失败，已停止安装。"
+        exit 1
     fi
-done
+}
+
+# ---------------------------------------------------------------- 2. 只读预检
+if [ "$SKIP_PI" = 0 ]; then
+    step "2/7  预检 Pi 普通文件与 $AGENT_DIR/mcp.json"
+    template="${SEEP_MCP_TEMPLATE:-$TOOL_DIR/mcp/mcp.json.template}"
+    protect_pi_files --check
+    if ! "$PY_BIN" "$SCRIPT_DIR/mcp-merge.py" --root "$ROOT" --python "$PY_BIN" \
+            --target "$AGENT_DIR/mcp.json" --dry-run --json --template "$template" >/dev/null; then
+        err "mcp.json 预检失败，已停止安装。"
+        exit 1
+    fi
+else
+    step "2/7  配置预检（已跳过 --skip-pi）"
+fi
+
+# ---------------------------------------------------------------- 3. 离线依赖
+step "3/7  校验内置离线依赖 + 赋执行权限"
+if [ -d "$SAFE_DIR" ]; then
+    if ! checked="$("$PY_BIN" -IB "$SCRIPT_DIR/dependency_integrity.py" --node-only)" ||
+            [[ ! "${checked%$'\r'}" =~ ^OK[[:space:]][0-9]+$ ]]; then
+        err "离线依赖校验失败，未继续安装。"
+        exit 1
+    fi
+    ok "离线依赖文件校验通过"
+else
+    warn "未提供离线依赖目录，跳过校验"
+    OPTIONAL+=("offline-deps-missing")
+fi
 
 [ -d "$SAFE_DIR/radare2/bin" ] && chmod +x "$SAFE_DIR/radare2/bin/"* 2>/dev/null || true
 [ -f "$SAFE_DIR/jadx/bin/jadx" ] && chmod +x "$SAFE_DIR/jadx/bin/jadx" 2>/dev/null || true
 info "radare2 内置二进制为 Windows 版；Unix 下 seep MCP 会优先走系统 PATH"
 
-# ---------------------------------------------------------------- 3. Python 依赖
+# ---------------------------------------------------------------- 4. Python 依赖
 if [ "$SKIP_PYTHON" = 0 ]; then
-    step "3/7  安装 Python mcp 协议库"
+    step "4/7  安装 Python mcp 协议库"
     if "$PY_BIN" -m pip install "mcp>=1.20,<1.29" --quiet 2>/dev/null; then
         ok "mcp 协议支持就绪"
     else
         warn "mcp 安装失败，可手动执行：$PY_BIN -m pip install 'mcp>=1.20,<1.29'"
-        FAILED+=("python-deps")
+        exit 1
     fi
 else
-    step "3/7  安装 Python mcp 协议库（已跳过 --skip-python）"
+    step "4/7  安装 Python mcp 协议库（已跳过 --skip-python）"
 fi
 
-# ---------------------------------------------------------------- 4. mcp.json 安全合并
-step "4/7  备份并安全合并 ~/.pi/agent/mcp.json"
+# ---------------------------------------------------------------- 5. 应用
 if [ "$SKIP_PI" = 0 ]; then
-    merge_py="$SCRIPT_DIR/mcp-merge.py"
-    if [ -f "$merge_py" ]; then
-        MERGE_JSON="$("$PY_BIN" "$merge_py" --root "$ROOT" --python "$PY_BIN"             --target "$AGENT_DIR/mcp.json" --json 2>&1)"
-        MERGE_RC=$?
-        if [ "$MERGE_RC" -eq 0 ]; then
-            ok "mcp.json 已安全合并（自定义 MCP 条目完整保留）"
-            echo "$MERGE_JSON" | sed 's/^/        /'
-            PRESERVED_LIST="$MERGE_JSON"
-        else
-            warn "mcp.json 合并失败："
-            echo "$MERGE_JSON" | sed 's/^/        /'
-            FAILED+=("mcp-merge")
-        fi
-    else
-        warn "缺少 setup/mcp-merge.py，无法安全合并；跳过（未覆盖你现有的 mcp.json）"
-        FAILED+=("mcp-merge-missing")
-    fi
+    step "5/7  同步 Pi 配置、技能、提示词和扩展"
+    protect_pi_files --template-python "$PY_BIN" --template "$template"
+    ok "Pi 配置与普通文件同步完成"
 else
-    info "已跳过 --skip-pi"
-fi
-
-# ---------------------------------------------------------------- 5. 技能与提示词
-if [ "$SKIP_PI" = 0 ]; then
-    step "5/7  同步技能 / 提示词 / 扩展"
-    mkdir -p "$AGENT_DIR/skills" "$AGENT_DIR/extensions"
-
-    for s in "$TOOL_DIR/skill/"*; do
-        [ -d "$s" ] || continue
-        sname="$(basename "$s")"
-        [ "$sname" = "update" ] && continue
-        if [ "$sname" = "safe-skills" ]; then
-            for sub in "$s/"*; do
-                [ -d "$sub" ] || continue
-                dst="$AGENT_DIR/skills/$(basename "$sub")"
-                rm -rf "$dst"            # 先删后拷：上游删除的文件不会残留
-                cp -r "$sub" "$dst" && ok "skill: $(basename "$sub")"
-            done
-        else
-            dst="$AGENT_DIR/skills/$sname"
-            rm -rf "$dst"
-            cp -r "$s" "$dst" && ok "skill: $sname"
-        fi
-    done
-
-    if [ -f "$TOOL_DIR/prompts/SYSTEM.md" ]; then
-        cp "$TOOL_DIR/prompts/SYSTEM.md" "$AGENT_DIR/seep-system.md"
-        rm -f "$AGENT_DIR/SYSTEM.md" 2>/dev/null || true
-        ok "prompt: seep-system.md（会话按需加载）"
-    fi
-    if [ -f "$TOOL_DIR/prompts/AGENTS.md" ]; then
-        cp "$TOOL_DIR/prompts/AGENTS.md" "$AGENT_DIR/AGENTS.md"
-        ok "prompt: AGENTS.md"
-    fi
-    if [ -d "$TOOL_DIR/prompts/extensions" ]; then
-        for f in "$TOOL_DIR/prompts/extensions/"*.ts; do
-            [ -f "$f" ] || continue
-            cp "$f" "$AGENT_DIR/extensions/" && ok "extension: $(basename "$f")"
-        done
-    fi
-else
-    step "5/7  同步技能 / 提示词 / 扩展（已跳过 --skip-pi）"
+    step "5/7  同步 Pi 配置、技能、提示词和扩展（已跳过 --skip-pi）"
 fi
 
 # ---------------------------------------------------------------- 6. 生成 DSH 配置
@@ -227,10 +217,11 @@ if [ -f "$gen_py" ]; then
         ok "三份配置已生成（DSH skill 图层: $DSH_SKILLS）"
     else
         warn "生成失败，手动执行：$PY_BIN setup/generate-configs.py"
-        FAILED+=("generate-configs")
+        exit 1
     fi
 else
-    warn "缺少 setup/generate-configs.py，跳过"
+    err "缺少 setup/generate-configs.py"
+    exit 1
 fi
 
 # ---------------------------------------------------------------- 6b. DSH
@@ -248,6 +239,7 @@ if [ "$SKIP_DSH" = 0 ]; then
                 PLUGIN_OK=1
             else
                 warn "插件安装失败，回退到旧路线"
+                OPTIONAL+=("dsh-plugin-fallback")
             fi
         fi
 
@@ -259,13 +251,16 @@ if [ "$SKIP_DSH" = 0 ]; then
                     ok "DSH cordis.patch.yml 已挂载（自定义配置保留）"
                 else
                     warn "DSH 挂载失败（不影响其他 Agent）"
+                    OPTIONAL+=("dsh-merge")
                 fi
             else
                 warn "缺少 setup/dsh-merge.py，跳过 DSH 挂载"
+                OPTIONAL+=("dsh-merge-missing")
             fi
         fi
     else
         info "未检测到 DSH（$DSH_HOME_DIR），跳过"
+        SKIPPED+=("dsh-not-installed")
     fi
 else
     step "6b/7  挂载 DeepSeek Harness MCP 补丁（已跳过 --skip-dsh）"
@@ -278,14 +273,15 @@ if [ "$SKIP_CAPABILITIES" = 0 ]; then
     if [ -f "$cap_sh" ]; then
         # 默认只装零成本件；要下载/装包的必须显式 --with-tools
         if [ "$WITH_TOOLS" = 1 ]; then
-            bash "$cap_sh" --only all 2>&1 | sed 's/^/    /'
+            bash "$cap_sh" --only all 2>&1 | sed 's/^/    /' || OPTIONAL+=("capabilities")
         else
-            bash "$cap_sh" --only web 2>&1 | sed 's/^/    /'
+            bash "$cap_sh" --only web 2>&1 | sed 's/^/    /' || OPTIONAL+=("capabilities")
             info "其余组件（frida / APKiD / nuclei / ffuf）按需补全："
             info "    ./setup/install-capabilities.sh --only all"
         fi
     else
         warn "缺少 setup/install-capabilities.sh，跳过"
+        OPTIONAL+=("capabilities-missing")
     fi
 else
     step "7/7  外部能力包（已跳过 --skip-capabilities）"
@@ -294,12 +290,13 @@ fi
 # ---------------------------------------------------------------- 6c. DSH 完整度评分
 # verify.sh 查的是仓库资产本身；DSH 的接线是否到位是另一张表（6 组 22 项）。
 DSH_HOME_DIR="${DSH_HOME:-$HOME/.dsh}"
-if [ -d "$DSH_HOME_DIR" ] && [ -f "$SCRIPT_DIR/verify-dsh.py" ] && [ -n "$PY_BIN" ]; then
+if [ "$SKIP_DSH" = 0 ] && [ -d "$DSH_HOME_DIR" ] && [ -f "$SCRIPT_DIR/verify-dsh.py" ] && [ -n "$PY_BIN" ]; then
     step "6c/7  DSH 接线完整度评分"
     if "$PY_BIN" "$SCRIPT_DIR/verify-dsh.py" 2>&1 | sed 's/^/    /'; then
         ok "DSH 完整度满分"
     else
         warn "DSH 完整度未满分，看上面的缺失清单（不阻塞其它 Agent）"
+        OPTIONAL+=("verify-dsh")
     fi
 fi
 
@@ -308,8 +305,7 @@ echo -e "\n${CYAN}==============================================================
 if [ ${#FAILED[@]} -eq 0 ]; then
     echo -e "  ${GREEN}🎉 Seep Reverse Lab 在当前系统部署完毕！${RESET}"
 else
-    echo -e "  ${YELLOW}⚠️  部署完成，但以下步骤未完全成功：${FAILED[*]}${RESET}"
-    echo -e "     工作台核心功能不受影响，按上方提示补齐即可。"
+    err "必选步骤失败：${FAILED[*]}"
 fi
 echo -e "${CYAN}================================================================================${RESET}"
 echo    "  下一步提示:"
@@ -318,4 +314,6 @@ echo    "     —— MCP 工具在会话启动时握手，不重开看不到新�
 echo    "  2. 在对话框中发送: lab： 即可开启测试"
 echo -e "${CYAN}================================================================================${RESET}"
 
-[ ${#FAILED[@]} -eq 0 ] && exit 0 || exit 0
+[ ${#OPTIONAL[@]} -eq 0 ] || info "Optional failures: ${OPTIONAL[*]}"
+[ ${#SKIPPED[@]} -eq 0 ] || info "Skipped: ${SKIPPED[*]}"
+[ ${#FAILED[@]} -eq 0 ] && exit 0 || exit 1
