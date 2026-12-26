@@ -14,6 +14,9 @@ Seep Reverse Lab — 声明式上游定点隔离同步与防外溢引擎
 """
 
 import argparse
+import hashlib
+import stat
+import re
 import fnmatch
 import json
 import os
@@ -66,37 +69,94 @@ def load_rules(rules_path: str) -> dict:
     if not os.path.isfile(rules_path):
         raise FileNotFoundError(f"Upstream rules manifest not found: {rules_path}")
     with open(rules_path, "r", encoding="utf-8") as f:
-        return json.load(f)
+        return json.load(f, object_pairs_hook=unique_fields)
+
+
+def unique_fields(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError('重复字段，无法核对来源记录')
+    return obj
 
 
 def load_sha_cache(cache_path: str) -> dict:
-    """加载本地已记录的上游 commit SHA 缓存"""
-    if os.path.isfile(cache_path):
-        try:
-            with open(cache_path, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except Exception:
-            return {}
-    return {}
+    if not os.path.lexists(cache_path):
+        return {}
+    regular(cache_path)
+    with open(cache_path, encoding='utf-8-sig') as f:
+        data = json.load(f, object_pairs_hook=unique_fields)
+    if not isinstance(data, dict):
+        raise ValueError('版本记录必须是对象')
+    return data
 
 
 def save_sha_cache(cache_path: str, data: dict):
-    """保存上游 commit SHA 缓存"""
-    with open(cache_path, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
+    with tempfile.NamedTemporaryFile('w', encoding='utf-8', delete=False,
+                                     dir=os.path.dirname(cache_path)) as f:
+        try:
+            json.dump(data, f, indent=2, ensure_ascii=False, sort_keys=True)
+            f.write('\n')
+            f.flush()
+            os.fsync(f.fileno())
+        except BaseException:
+            f.close()
+            os.unlink(f.name)
+            raise
+    try:
+        os.replace(f.name, cache_path)
+    finally:
+        if os.path.exists(f.name):
+            os.unlink(f.name)
+
+
+def regular(path, directory=False):
+    info = os.lstat(path)
+    expected = stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+    if not expected or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise SpilloverSecurityViolation(f'拒绝链接或异常路径：{path}')
+
+
+def digest(path):
+    regular(path)
+    with open(path, 'rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def fail_walk(error):
+    raise error
+
+
+def snapshot(folder):
+    result = {}
+    if os.path.lexists(folder):
+        for root, dirs, files in os.walk(folder, onerror=fail_walk):
+            regular(root, directory=True)
+            for name in dirs:
+                regular(os.path.join(root, name), directory=True)
+            for name in files:
+                path = os.path.join(root, name)
+                result[os.path.relpath(path, folder).replace(os.sep, '/')] = digest(path)
+    return result
+
+
+def validate_root(key, rule, root):
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', key):
+        raise SpilloverSecurityViolation('无效的来源名称')
+    expected = 'Tool/upstream/' + key
+    if rule.get('allowed_boundary') != expected or rule.get('target_dir') != expected:
+        raise SpilloverSecurityViolation('来源范围不一致')
+    for part in expected.split('/'):
+        root = os.path.join(root, part)
+        if os.path.lexists(root):
+            regular(root, directory=True)
+    return root
 
 
 def write_pr_body(out_path: str, target: str):
     """生成上游定点同步的 PR 说明 Markdown 正文"""
     body = f"""## 📦 上游定点同步公告 ({target})
 
-### 🛡️ 边界隔离保障
-- **专属纳入目录**: `Tool/upstream/{target}/`
-- **防外溢守卫 (Zero-Spillover Gate)**: ✅ 已执行严格绝对路径断言，无任何其他目录受到波及。
-- **本地定制保全**: `README.md` 与脱敏标识保留。
-- **单元测试**: `setup/test_sync_upstream.py` 100% 通过。
-
-请维护者审阅文件 Diff 后合入 `main`。
+请核对来源提交、规则指纹、目录边界及保留项。文件收据不证明测试或部署通过。
 """
     abs_out = os.path.abspath(out_path)
     os.makedirs(os.path.dirname(abs_out), exist_ok=True)
@@ -205,26 +265,32 @@ def sync_single_upstream(
     log_info(f"源仓库: {repo} (branch: {branch})")
     log_info(f"隔离白名单边界: {allowed_boundary}")
 
-    # 1. 查询远程最新 commit
+    # 版本未知、只有旧 SHA、缺少文件证据都不能声称已同步。
+    destination = validate_root(key, rule, root_dir)
     remote_sha = get_remote_head_sha(repo, branch, proxy)
-    cached_sha = sha_cache.get(key) if sha_cache else None
-
-    if remote_sha:
-        log_info(f"远程最新 SHA: {remote_sha[:10]}")
-        log_info(f"本地缓存 SHA: {cached_sha[:10] if cached_sha else '（首次同步）'}")
-    else:
-        log_warn("未能直接获取远程 SHA，将尝试通过克隆拉取")
-
+    if not remote_sha or not re.fullmatch(r'[0-9a-f]{40}(?:[0-9a-f]{24})?', remote_sha):
+        return False, 'UNKNOWN'
+    previous = (sha_cache or {}).get(key)
+    rule_id = hashlib.sha256(json.dumps(rule, sort_keys=True).encode()).hexdigest()
+    before = snapshot(destination)
+    if previous is not None and not isinstance(previous, (dict, str)):
+        raise ValueError('无效来源记录')
+    old = previous if isinstance(previous, dict) else {}
+    managed = old.get('files', {})
+    if not isinstance(managed, dict):
+        raise ValueError('无效文件收据')
+    if old and (old.get('schema') != 1 or old.get('rules_sha256') != rule_id or not managed):
+        return False, 'REVIEW_RULES'
+    if any(before.get(path) != sha for path, sha in managed.items()):
+        return False, 'REVIEW_LOCAL_CHANGES'
+    if old and old.get('commit') == remote_sha:
+        if before.keys() - managed.keys() != set(old.get('preserved', [])):
+            return False, 'REVIEW_CONTENTS'
+        return False, 'UP_TO_DATE'
     if check_only:
-        if remote_sha and cached_sha and remote_sha == cached_sha:
-            log_ok("已是最新，无更新")
-            return False, "UP_TO_DATE"
-        log_warn("检测到上游有新提交可用！")
-        return True, "UPDATE_AVAILABLE"
-
-    if remote_sha and cached_sha and remote_sha == cached_sha:
-        log_ok(f"[{key}] 当前本地代码与上游一致 (SHA: {remote_sha[:10]})")
-        return False, "ALREADY_CURRENT"
+        if previous == remote_sha:
+            return False, 'UNVERIFIED_LEGACY'
+        return True, 'UPDATE_AVAILABLE'
 
     # 2. 临时沙盒浅克隆
     temp_dir = tempfile.mkdtemp(prefix=f"seep-upstream-{key}-")
@@ -240,65 +306,74 @@ def sync_single_upstream(
             log_fail(f"克隆上游仓库失败: {res.stderr.strip()}")
             return False, f"CLONE_FAILED: {res.stderr.strip()}"
 
-        # 3. 遍历上游提取文件并实施「边界防外溢断言」与「本地保全」
-        abs_target_dir = os.path.join(root_dir, target_dir)
-        if not os.path.exists(abs_target_dir):
-            if not dry_run:
-                os.makedirs(abs_target_dir, exist_ok=True)
-
-        copied_count = 0
-        preserved_count = 0
-        skipped_count = 0
-
-        for cur_root, dirs, files in os.walk(temp_dir):
-            # 过滤 .git 目录
-            if ".git" in dirs:
-                dirs.remove(".git")
-
+        # A moving branch must not advance the record to the wrong commit.
+        actual = subprocess.check_output(['git', '-C', temp_dir, 'rev-parse', 'HEAD'],
+                                         text=True, timeout=15).strip()
+        if actual != remote_sha:
+            return False, 'SOURCE_CHANGED'
+        expected = {}
+        for cur_root, dirs, files in os.walk(temp_dir, onerror=fail_walk):
+            if '.git' in dirs:
+                dirs.remove('.git')
+            for name in dirs:
+                regular(os.path.join(cur_root, name), directory=True)
             for file_name in files:
-                abs_src_file = os.path.join(cur_root, file_name)
-                rel_to_temp = os.path.relpath(abs_src_file, temp_dir).replace("\\", "/")
-
-                # 排除过滤
-                if matches_any_pattern(rel_to_temp, exclude_patterns):
-                    skipped_count += 1
+                src = os.path.join(cur_root, file_name)
+                rel = os.path.relpath(src, temp_dir).replace(os.sep, '/')
+                if (matches_any_pattern(rel, exclude_patterns) or
+                        not matches_any_pattern(rel, include_patterns) or
+                        matches_any_pattern(rel, preserve_local)):
                     continue
-
-                # 包含过滤
-                if not matches_any_pattern(rel_to_temp, include_patterns):
-                    skipped_count += 1
-                    continue
-
-                # 计算目标相对路径
-                rel_dest = os.path.join(target_dir, rel_to_temp).replace("\\", "/")
-
-                # ★★★【防外溢核心守卫】★★★
-                # 必须强制断言目标路径不能离开预定 allowed_boundary
-                assert_within_boundary(rel_dest, allowed_boundary, root_dir)
-
-                abs_dest_file = os.path.join(root_dir, rel_dest)
-
-                # 本地保留检查 (Preserve Local)
-                if matches_any_pattern(rel_to_temp, preserve_local) and os.path.exists(abs_dest_file):
-                    log_info(f"  [PRESERVED] 保留工作台本地定制: {rel_dest}")
-                    preserved_count += 1
-                    continue
-
-                if dry_run:
-                    log_info(f"  [DRY-RUN] 将更新文件: {rel_dest}")
-                    copied_count += 1
-                else:
-                    os.makedirs(os.path.dirname(abs_dest_file), exist_ok=True)
-                    shutil.copy2(abs_src_file, abs_dest_file)
-                    copied_count += 1
-
-        log_ok(f"[{key}] 隔离合并完毕: 同步写入 {copied_count} 文件, 保留本地 {preserved_count} 文件, 跳过 {skipped_count} 文件")
-
-        # 4. 更新 SHA 记录
-        if remote_sha and not dry_run and sha_cache is not None:
-            sha_cache[key] = remote_sha
-
-        return True, "SYNC_SUCCESS"
+                if '\\' in rel or '.git' in rel.casefold().split('/'):
+                    raise SpilloverSecurityViolation('异常文件路径')
+                assert_within_boundary(os.path.join(target_dir, rel), allowed_boundary, root_dir)
+                expected[rel] = digest(src)
+                # Legacy records have no proof of ownership. Never adopt a
+                # conflicting user file, even during a retry.
+                if rel in before and rel not in managed and before[rel] != expected[rel]:
+                    return False, 'UNOWNED_CONFLICT'
+        if not expected:
+            return False, 'EMPTY_SELECTION'
+        added = sorted(expected.keys() - managed.keys())
+        retired = sorted(managed.keys() - expected.keys())
+        preserved = sorted(before.keys() - expected.keys())
+        log_info(f'新增或首次核对 {len(added)}；退役保留 {len(retired)}；其他保留 {len(preserved)}')
+        if dry_run:
+            return True, 'PREVIEW'
+        for rel, sha in expected.items():
+            if before.get(rel) == sha:
+                continue
+            path = os.path.join(destination, rel)
+            validate_root(key, rule, root_dir)
+            assert_within_boundary(path, allowed_boundary, root_dir)
+            parent = os.path.dirname(path)
+            os.makedirs(parent, exist_ok=True)
+            if rel not in before:
+                # Exclusive creation prevents overwriting a file added after preview.
+                with open(os.path.join(temp_dir, rel), 'rb') as source, open(path, 'xb') as output:
+                    shutil.copyfileobj(source, output)
+            else:
+                with tempfile.NamedTemporaryFile(dir=parent, delete=False) as pending:
+                    stage = pending.name
+                try:
+                    shutil.copy2(os.path.join(temp_dir, rel), stage)
+                    if digest(stage) != sha or digest(path) != before[rel]:
+                        return False, 'CONCURRENT_CHANGE'
+                    os.replace(stage, path)
+                finally:
+                    if os.path.exists(stage):
+                        os.unlink(stage)
+        after = snapshot(destination)
+        if after != {**before, **expected}:
+            return False, 'CONTENT_MISMATCH'
+        if sha_cache is not None:
+            sha_cache[key] = {
+                'schema': 1, 'commit': actual, 'rules_sha256': rule_id,
+                'files': expected, 'preserved': preserved,
+                'added': added, 'retired_kept': retired,
+                'modified': sorted(k for k in expected.keys() & managed.keys() if expected[k] != managed[k]),
+            }
+        return True, 'SYNC_SUCCESS'
 
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
@@ -349,7 +424,11 @@ def main():
             log_info(f"自动探测到本地可用代理: {detected}")
             proxy = detected
 
-    sha_cache = load_sha_cache(sha_cache_path)
+    try:
+        sha_cache = load_sha_cache(sha_cache_path)
+    except (OSError, ValueError, SpilloverSecurityViolation) as exc:
+        log_fail(f'版本记录无法校验，已停止：{exc}')
+        sys.exit(1)
 
     targets = list(upstreams.keys()) if args.target == "all" else [args.target]
     for t in targets:
@@ -370,16 +449,20 @@ def main():
                 proxy=proxy,
                 sha_cache=sha_cache
             )
+            log_info(f'[{t}] {status}')
+            if status not in ('UP_TO_DATE', 'UPDATE_AVAILABLE', 'PREVIEW', 'SYNC_SUCCESS'):
+                log_fail(f'未核实来源或文件，未推进记录：{t} {status}')
+                sys.exit(3 if status in ('UNKNOWN', 'UNVERIFIED_LEGACY') else 1)
             if changed:
                 any_updated = True
         except SpilloverSecurityViolation as ssv:
             log_fail(f"防外溢安全违规熔断拦截: {ssv}")
-            sys.exit(2)
+            sys.exit(1)
         except Exception as e:
             log_fail(f"处理上游 [{t}] 时发生异常: {e}")
             sys.exit(1)
 
-    if not args.dry_run and not args.check_only:
+    if any_updated and not args.dry_run and not args.check_only:
         save_sha_cache(sha_cache_path, sha_cache)
 
     print("\n================================================================================")
