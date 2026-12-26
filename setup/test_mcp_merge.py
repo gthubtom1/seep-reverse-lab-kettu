@@ -8,10 +8,12 @@ import codecs
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 MERGE = Path(__file__).resolve().with_name("mcp-merge.py")
 TEMPLATE = {
@@ -261,6 +263,46 @@ with patch(operation, side_effect=OSError('simulated failure')):
         for operation in ("os.fsync", "shutil.copy2", "os.replace"):
             with self.subTest(operation=operation):
                 self.rejected(code=2, message="simulated failure", failure=operation)
+
+    def test_second_write_failure_restores_existing_or_absent_file(self):
+        guard = runpy.run_path(str(MERGE))
+        backup = self.target.parent / "backup"
+        backup.mkdir()
+        settings = self.target.with_name("settings.json")
+        for directory in (self.target.parent, backup):
+            (directory / settings.name).write_bytes(b'{"packages":["local"]}\r\n')
+        replace = os.replace
+
+        def fail_settings(src, dst):
+            if dst == settings:
+                raise OSError("settings locked")
+            replace(src, dst)
+
+        defaults = {"mcpServers": {"sample": {"command": "fixture"}}, "packages": ["other"]}
+        for existing in (False, True):
+            with self.subTest(existing=existing):
+                if existing:
+                    for directory in (self.target.parent, backup):
+                        (directory / self.target.name).write_bytes(codecs.BOM_UTF8 + b'{"old":1}\n')
+                before = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+                changes = guard["plan_pi_files"](self.target.parent, defaults)
+                with patch("os.replace", side_effect=fail_settings), self.assertRaisesRegex(OSError, "locked"):
+                    guard["apply_pi_files"](changes, backup)
+                self.assertEqual({p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()}, before)
+
+    def test_changed_since_backup_rejects_both_files(self):
+        backup = self.target.parent / "backup"
+        backup.mkdir()
+        settings = self.target.with_name("settings.json")
+        (backup / settings.name).write_bytes(b'{}')
+        settings.write_bytes(b'{"custom":true}')
+        before = self.snapshot()
+        result = subprocess.run([sys.executable, "-IB", str(MERGE), "protect-pi", str(self.target.parent),
+                                 "--backup-dir", str(backup)], env=self.env, cwd=self.root, capture_output=True,
+                                input=b'{"mcpServers":{"sample":{"command":"fixture"}},"packages":["other"]}')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(b"settings.json", result.stderr)
+        self.assertEqual(self.snapshot(), before)
 
 
 if __name__ == "__main__":

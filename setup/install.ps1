@@ -154,8 +154,13 @@ if (-not $SkipPython) {
 
 if (-not $SkipPi) {
     Write-Step '配置 Pi Agent 环境 (增量合并 mcp.json 与 settings.json)'
-    & (Join-Path $ScriptDir 'install-pi.ps1')
-    if ($LASTEXITCODE -ne 0) { $script:Failed += 'pi' }
+    try {
+        & (Join-Path $ScriptDir 'install-pi.ps1')
+        if ($LASTEXITCODE -ne 0) { throw 'Pi 配置未完成' }
+    } catch {
+        Write-Err "Pi 配置失败，已停止后续写入：$($_.Exception.Message)"
+        exit 1
+    }
 }
 
 # 生成 DSH 需要的配置文件与指令入口（Pi 由 install-pi.ps1 负责）

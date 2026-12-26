@@ -2,11 +2,10 @@
 <#
   Seep Lab —— 一键配置 Pi Agent 运行环境 (加强版)
   包含：
-    1. 备份原 ~/.pi/agent 配置
+    1. 预检、备份并合并 mcp.json 与 settings.json
     2. 同步 10 个 Skill
     3. 同步提示词与安全放行扩展
-    4. 增量合并 mcp.json（保护已有用户配置，UTF-8 No BOM，反斜杠安全转义）
-    5. 配置 settings.json
+    4. 安装扩展包
 #>
 [CmdletBinding()]
 param(
@@ -20,6 +19,7 @@ $NormalizedRoot = $Root.Replace('\', '/')
 $ToolDir   = Join-Path $Root 'Tool'
 # 允许用 SEEP_AGENT_DIR 覆盖（隔离部署 / 沙盒测试 / 自定义 agent 根目录）
 $AgentDir  = if ($env:SEEP_AGENT_DIR) { $env:SEEP_AGENT_DIR } else { Join-Path $env:USERPROFILE '.pi\agent' }
+$AgentDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($AgentDir)
 $SkillsDir = Join-Path $AgentDir 'skills'
 $ExtDir    = Join-Path $AgentDir 'extensions'
 
@@ -64,26 +64,107 @@ function Resolve-SeepPython {
 
 Write-Host "`n  === Pi Agent 环境配置 ===" -ForegroundColor Cyan
 
-# ---------------------------------------------------------------- 1. 目录与备份
-foreach ($d in @($AgentDir, $SkillsDir, $ExtDir)) {
-    if (-not (Test-Path $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
+# 挂载核心 seep MCP
+$seepServerPy = "$NormalizedRoot/Tool/mcp/seep_mcp_server.py"
+$seepPython = Resolve-SeepPython
+if (-not $seepPython) {
+    $seepPython = 'python'
+    Write-Warn '未找到已安装 mcp 库的 Python 解释器，mcp.json 暂写 "python"。'
+    Write-Warn '请先运行: powershell -File setup\install-python.ps1，然后重跑本脚本。'
+}
+else {
+    Write-Ok "seep MCP 解释器: $seepPython"
+}
+$seepEntry = [PSCustomObject]@{
+    command = $seepPython
+    args    = @($seepServerPy)
+    env     = [PSCustomObject]@{
+        PYTHONIOENCODING = "utf-8"
+    }
+    transport = "stdio"
+}
+# 挂载 js-reverse
+$jsReverseEntry = [PSCustomObject]@{
+    command   = "npx"
+    args      = @("-y", "js-reverse-mcp")
+    transport = "stdio"
+    lifecycle = "lazy"
+}
+$playwrightEntry = [PSCustomObject]@{
+    command   = "npx"
+    args      = @("-y", "@playwright/mcp@latest", "--extension")
+    env       = [PSCustomObject]@{
+        PLAYWRIGHT_MCP_EXTENSION_TOKEN = "<YOUR_PLAYWRIGHT_TOKEN>"
+    }
+    transport = "stdio"
+    lifecycle = "eager"
 }
 
-$backup = Join-Path $AgentDir ("backup-" + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+$packages = @(
+    'npm:pi-open-tui',
+    'npm:pi-web-access',
+    'npm:@juicesharp/rpiv-todo',
+    'npm:@narumitw/pi-btw',
+    'npm:@narumitw/pi-plan-mode',
+    'npm:@narumitw/pi-usage',
+    'npm:pi-mcp-extension',
+    'npm:@smoose/pi-themes',
+    'npm:pi-tool-display',
+    'npm:@juicesharp/rpiv-ask-user-question',
+    'npm:pi-playwright',
+    'npm:pi-goal-x'
+)
+
+$configPython = $seepPython
+if ($seepPython -eq 'python' -and $env:SEEP_PYTHON) { $configPython = $env:SEEP_PYTHON }
+$defaults = [ordered]@{
+    mcpServers = [ordered]@{
+        seep = $seepEntry
+        'js-reverse' = $jsReverseEntry
+        playwright = $playwrightEntry
+    }
+    packages = $packages
+}
+
+function Invoke-ConfigGuard([switch]$Apply) {
+    $ErrorActionPreference = 'Stop'
+    $OutputEncoding = [Text.UTF8Encoding]::new($false)
+    $helper = Join-Path $ScriptDir 'mcp-merge.py'
+    $options = if ($Apply) { @('--backup-dir', $backup) }
+    $json = ConvertTo-Json -InputObject $defaults -Depth 10 -Compress
+    $result = $json | & $configPython -I -B $helper protect-pi $AgentDir @options
+    if ($LASTEXITCODE -ne 0 -or $result -ne 'OK') { throw 'Pi 配置保护失败，请检查 mcp.json 和 settings.json。' }
+}
+
+# 首先校验两个原件，冲突时连备份和安装目录也不创建。
+Invoke-ConfigGuard
+
+# ---------------------------------------------------------------- 1. 目录与备份
+foreach ($d in @($AgentDir, $SkillsDir, $ExtDir)) {
+    if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
+}
+
+$backup = Join-Path $AgentDir ("backup-" + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 $needBackup = @('SYSTEM.md', 'AGENTS.md', 'mcp.json', 'settings.json')
 $hasOld = $false
 foreach ($f in $needBackup) {
-    if (Test-Path (Join-Path $AgentDir $f)) { $hasOld = $true; break }
+    if (Test-Path -LiteralPath (Join-Path $AgentDir $f)) { $hasOld = $true; break }
 }
 if ($hasOld) {
-    New-Item -ItemType Directory -Path $backup -Force | Out-Null
+    New-Item -ItemType Directory -Path $backup -ErrorAction Stop | Out-Null
     $n = 0
     foreach ($f in $needBackup) {
         $p = Join-Path $AgentDir $f
-        if (Test-Path $p) { Copy-Item $p $backup -Force; $n++ }
+        if (Test-Path -LiteralPath $p) {
+            Copy-Item -LiteralPath $p -Destination $backup -ErrorAction Stop
+            $n++
+        }
     }
     Write-Ok "已安全备份原有配置 ($n 个文件) -> $backup"
 }
+
+Invoke-ConfigGuard -Apply
+Write-Ok 'mcp.json 与 settings.json 校验及合并完成'
 
 # ---------------------------------------------------------------- 2. Skill 同步
 $srcSkills = Join-Path $ToolDir 'skill'
@@ -128,116 +209,7 @@ if (Test-Path $srcExt) {
     }
 }
 
-# ---------------------------------------------------------------- 4. 增量安全合并 mcp.json (UTF-8 No BOM, 无覆盖隐患)
-$dstMcp = Join-Path $AgentDir 'mcp.json'
-$existingConfig = [PSCustomObject]@{ mcpServers = [PSCustomObject]@{} }
-
-if (Test-Path $dstMcp) {
-    try {
-        $rawMcp = [System.IO.File]::ReadAllText($dstMcp, [System.Text.Encoding]::UTF8)
-        # 注意：不能用 $rawMcp.StartsWith([char]0xFEFF)。
-        # .NET 默认 StartsWith 使用文化敏感比较，而 U+FEFF（BOM）是可忽略字符，
-        # 等价于空字符串，会导致任何字符串都“以 BOM 开头”，从而误删首字符并破坏 JSON。
-        if ($rawMcp.Length -gt 0 -and [int]$rawMcp[0] -eq 0xFEFF) { $rawMcp = $rawMcp.Substring(1) }
-        $existingConfig = $rawMcp | ConvertFrom-Json
-    } catch {
-        Write-Warn "现有 mcp.json 语法异常，正在安全初始化..."
-        $existingConfig = [PSCustomObject]@{ mcpServers = [PSCustomObject]@{} }
-    }
-}
-
-if (-not $existingConfig.mcpServers) {
-    $existingConfig | Add-Member -NotePropertyName 'mcpServers' -NotePropertyValue ([PSCustomObject]@{}) -Force
-}
-
-# 挂载核心 seep MCP
-$seepServerPy = "$NormalizedRoot/Tool/mcp/seep_mcp_server.py"
-$seepPython = Resolve-SeepPython
-if (-not $seepPython) {
-    $seepPython = 'python'
-    Write-Warn '未找到已安装 mcp 库的 Python 解释器，mcp.json 暂写 "python"。'
-    Write-Warn '请先运行: powershell -File setup\install-python.ps1，然后重跑本脚本。'
-}
-else {
-    Write-Ok "seep MCP 解释器: $seepPython"
-}
-$seepEntry = [PSCustomObject]@{
-    command = $seepPython
-    args    = @($seepServerPy)
-    env     = [PSCustomObject]@{
-        PYTHONIOENCODING = "utf-8"
-    }
-    transport = "stdio"
-}
-$existingConfig.mcpServers | Add-Member -NotePropertyName 'seep' -NotePropertyValue $seepEntry -Force
-
-# 挂载 js-reverse
-$jsReverseEntry = [PSCustomObject]@{
-    command   = "npx"
-    args      = @("-y", "js-reverse-mcp")
-    transport = "stdio"
-    lifecycle = "lazy"
-}
-$existingConfig.mcpServers | Add-Member -NotePropertyName 'js-reverse' -NotePropertyValue $jsReverseEntry -Force
-
-# 挂载 playwright (若不存在才添加模板，不冲掉用户现有 Token)
-if (-not $existingConfig.mcpServers.playwright) {
-    $playwrightEntry = [PSCustomObject]@{
-        command   = "npx"
-        args      = @("-y", "@playwright/mcp@latest", "--extension")
-        env       = [PSCustomObject]@{
-            PLAYWRIGHT_MCP_EXTENSION_TOKEN = "<YOUR_PLAYWRIGHT_TOKEN>"
-        }
-        transport = "stdio"
-        lifecycle = "eager"
-    }
-    $existingConfig.mcpServers | Add-Member -NotePropertyName 'playwright' -NotePropertyValue $playwrightEntry -Force
-}
-
-# 序列化为 UTF-8 No BOM 格式写入
-$finalMcpJson = $existingConfig | ConvertTo-Json -Depth 10
-[System.IO.File]::WriteAllText($dstMcp, $finalMcpJson, (New-Object System.Text.UTF8Encoding $false))
-Write-Ok "mcp.json 已增量合并完成（保护已有第三方配置，UTF-8 无BOM格式）"
-
-# ---------------------------------------------------------------- 5. settings.json (增量合并 packages)
-$dstSettings = Join-Path $AgentDir 'settings.json'
-$packages = @(
-    'npm:pi-open-tui',
-    'npm:pi-web-access',
-    'npm:@juicesharp/rpiv-todo',
-    'npm:@narumitw/pi-btw',
-    'npm:@narumitw/pi-plan-mode',
-    'npm:@narumitw/pi-usage',
-    'npm:pi-mcp-extension',
-    'npm:@smoose/pi-themes',
-    'npm:pi-tool-display',
-    'npm:@juicesharp/rpiv-ask-user-question',
-    'npm:pi-playwright',
-    'npm:pi-goal-x'
-)
-
-$settings = [PSCustomObject]@{}
-if (Test-Path $dstSettings) {
-    try {
-        $rawSet = [System.IO.File]::ReadAllText($dstSettings, [System.Text.Encoding]::UTF8)
-        # 同上：必须用序数/字符比较，避免文化敏感比较误判 BOM
-        if ($rawSet.Length -gt 0 -and [int]$rawSet[0] -eq 0xFEFF) { $rawSet = $rawSet.Substring(1) }
-        $settings = $rawSet | ConvertFrom-Json
-    } catch { $settings = [PSCustomObject]@{} }
-}
-
-$currentPackages = @()
-if ($settings.packages) { $currentPackages = @($settings.packages) }
-foreach ($pkg in $packages) {
-    if ($currentPackages -notcontains $pkg) { $currentPackages += $pkg }
-}
-
-$settings | Add-Member -NotePropertyName 'packages' -NotePropertyValue $currentPackages -Force
-$finalSettingsJson = $settings | ConvertTo-Json -Depth 10
-[System.IO.File]::WriteAllText($dstSettings, $finalSettingsJson, (New-Object System.Text.UTF8Encoding $false))
-Write-Ok "settings.json 已安全同步（$($currentPackages.Count) 个 packages）"
-
-# ---------------------------------------------------------------- 6. 安装扩展包
+# ---------------------------------------------------------------- 4. 安装扩展包
 if (-not $SkipPackages) {
     $pi = Get-Command pi -ErrorAction SilentlyContinue
     if ($pi) {
