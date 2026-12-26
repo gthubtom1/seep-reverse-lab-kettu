@@ -362,7 +362,7 @@
         {"path": "Tool/prompts", "kind": "tree", "trigger": "核对提示文件与扩展复制来源"},
         {"path": "setup/install-pi.ps1", "kind": "file", "trigger": "核对备份布局及文件归属"}
       ],
-      "acceptance": ["python -IB setup/test_uninstall_agent_dir.py -v（Git Bash、Windows PowerShell 和 PowerShell 7 各 9 项）", "核对双根优先级、相对路径、空清单、预览零写入、备份恢复、深度清理范围、用户扩展与 MCP 其他字段保留。"],
+      "acceptance": ["python -IB setup/test_uninstall_agent_dir.py -v（Git Bash、Windows PowerShell 和 PowerShell 7 各 10 项）", "核对双根优先级、相对路径、空清单、预览零写入、备份恢复、深度清理范围、用户扩展与 MCP 其他字段保留。4bbde5a 覆盖带空格、圆括号和方括号目录的两份 JSON 预览、清理与恢复，以及对象形式的包记录。"],
       "introduction": {"method": "first-change", "expected_commit": "0f912038749a5facc7a4a68334609e663d154516"},
       "remove_when": "上游统一双端选根、备份恢复和文件保护，且通过隔离回归"
     },
@@ -375,7 +375,7 @@
         {"path": "setup/uninstall.ps1", "kind": "file", "trigger": "核对预览、备份与恢复的测试夹具"},
         {"path": "setup/uninstall.sh", "kind": "file", "trigger": "核对预览、备份与恢复的测试夹具"}
       ],
-      "acceptance": ["python -IB setup/test_uninstall_agent_dir.py -v（Git Bash、Windows PowerShell 和 PowerShell 7 各 9 项）", "核对双根优先级、相对路径、空清单、预览零写入、备份恢复、深度清理范围、用户扩展与 MCP 其他字段保留。"],
+      "acceptance": ["python -IB setup/test_uninstall_agent_dir.py -v（Git Bash、Windows PowerShell 和 PowerShell 7 各 10 项）", "核对双根优先级、相对路径、空清单、预览零写入、备份恢复、深度清理范围、用户扩展与 MCP 其他字段保留。4bbde5a 覆盖带空格、圆括号和方括号目录的两份 JSON 预览、清理与恢复，以及对象形式的包记录。"],
       "introduction": {"method": "first-add", "expected_commit": "0f912038749a5facc7a4a68334609e663d154516"},
       "remove_when": "上游提供覆盖两套目录和用户文件保护的三种解释器回归"
     }
