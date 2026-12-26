@@ -1,59 +1,59 @@
 ﻿#Requires -Version 5.1
 <#
-  Seep 逆向工程工作台 —— 已有用户一键更新 (Updater)
-  ================================================================
-  适用场景：已经部署过工作台，现在要拉取最新版本。
-
-  执行流程：
-    1. 记录当前版本与用户自有数据指纹（用于事后校验零丢失）
-    2. 自动探测代理并 git pull 拉取最新代码
-    3. 对比版本，打印 CHANGELOG 变更说明
-    4. 调用 install.ps1 做幂等增量同步（Skill / 提示词 / 扩展 / MCP 配置）
-    5. 校验用户自有数据未被覆盖
-    6. 跑官方基准自检并输出更新报告
-
-  安全承诺：
-    · 用户自有数据（models.json / auth.json / 自定义 MCP 条目 / lab-mode.flag）永不被覆盖
-    · 覆盖前自动备份到所选 Pi Agent 目录的 backup-<时间戳>/
-    · 任何一步失败都会给出明确的回滚指引
-
-  用法：
-    powershell -ExecutionPolicy Bypass -File .\setup\update.ps1
-    powershell -ExecutionPolicy Bypass -File .\setup\update.ps1 -DryRun
-    powershell -ExecutionPolicy Bypass -File .\setup\update.ps1 -NoPull
+  默认和 -Check 只查询本地版本与工作树，-DryRun 只预演。
+  原作者跟踪由维护者手动确认来源、固定完整提交后用 fork/check.py 只读比对。
+  -ReinstallLocal（兼容 -NoPull）明确选择当前目录内容，沿用原有重装和校验流程。
 #>
 [CmdletBinding()]
 param(
-    [switch]$DryRun,        # 只显示将要做什么，不做任何修改
-    [switch]$NoPull,        # 跳过 git pull（离线压缩包更新场景）
-    [switch]$Check,         # 仅检查是否有新版本可用，不执行更新
-    [switch]$SkipVerify,    # 跳过最终自检
-    [switch]$WithTools,     # 顺带补齐外部能力包（ffmpeg / frida / APKiD / nuclei / ffuf）
-    [switch]$SkipCapabilities,  # 跳过能力包步骤（只用本地已装的）
-    [switch]$CheckCapabilities, # 只补能力、不动代码（网络不好或只想补依赖时用）
-    [string]$IdaRoot = ''   # 可选：更新时顺带绑定 IDA Pro 路径
+    [switch]$DryRun,
+    [Alias('NoPull')][switch]$ReinstallLocal,
+    [switch]$Check,
+    [switch]$SkipVerify,
+    [switch]$WithTools,
+    [switch]$SkipCapabilities,
+    [switch]$CheckCapabilities,  # 兼容旧参数，报告未测并返回 1
+    [string]$IdaRoot = ''
 )
 
-$ErrorActionPreference = 'Continue'
+$ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $OutputEncoding = [System.Text.Encoding]::UTF8
-
-$ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$Root      = Split-Path -Parent $ScriptDir
-# 在切换工作目录前固定路径，文件指纹与所有子脚本共用同一目录。
-$AgentDir = if ($env:SEEP_AGENT_DIR) {
-    $env:SEEP_AGENT_DIR
-} elseif ($env:PI_CODING_AGENT_DIR) {
-    $env:PI_CODING_AGENT_DIR
-} elseif ($env:USERPROFILE) {
-    Join-Path $env:USERPROFILE '.pi\agent'
-} else {
-    Join-Path $env:HOME '.pi/agent'
-}
-$AgentDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($AgentDir)
+$ScriptDir = $PSScriptRoot
+$Root = Split-Path -Parent $ScriptDir
 $VersionFile = Join-Path $Root 'VERSION'
-$ChangeLogFile = Join-Path $Root 'CHANGELOG.md'
-$McpJson   = Join-Path $AgentDir 'mcp.json'
+
+function Show-LocalStatus {
+    if (-not (Test-Path -LiteralPath (Join-Path $Root '.git'))) {
+        Write-Info '非 Git 目录（可能为 ZIP），仅显示本地版本。'
+        return
+    }
+
+    # status 的分支统计只反映本地引用。禁用可选索引写入和按需取回对象。
+    $oldProtocols = $env:GIT_ALLOW_PROTOCOL
+    $oldLazyFetch = $env:GIT_NO_LAZY_FETCH
+    try {
+        $env:GIT_ALLOW_PROTOCOL = 'none'
+        $env:GIT_NO_LAZY_FETCH = '1'
+        $gitArgs = @('--no-optional-locks', '-c', 'core.fsmonitor=false', '-C', $Root,
+                     'status', '--porcelain=v2', '--branch', '--ahead-behind', '--untracked-files=normal')
+        $status = @(& git @gitArgs)
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    } finally {
+        $env:GIT_ALLOW_PROTOCOL = $oldProtocols
+        $env:GIT_NO_LAZY_FETCH = $oldLazyFetch
+    }
+    if (-not ($status -match '^# branch\.oid ')) { throw '无法确认本地 Git 状态' }
+    foreach ($line in $status) {
+        if ($line -match '^# branch\.oid (.+)$') { Write-Info "本地 HEAD：$($Matches[1])" }
+        if ($line -match '^# branch\.ab \+([0-9]+) -([0-9]+)$') {
+            Write-Info "相对本地跟踪引用：领先 $($Matches[1])，落后 $($Matches[2])"
+            if ([int]$Matches[1] -gt 0 -and [int]$Matches[2] -gt 0) { Write-Info '历史已分叉。' }
+        }
+    }
+    if (-not ($status -match '^# branch\.ab ')) { Write-Info '无可用跟踪引用。' }
+    if ($status -match '^[^#]') { Write-Info '工作树有本地改动。' }
+}
 
 $script:Warnings = @()
 $script:Failures = @()
@@ -95,18 +95,52 @@ function Add-UpdateFailure([string]$Step, [int]$Code = 1) {
     if ($script:ExitCode -eq 0) { $script:ExitCode = $Code }
 }
 
-function Invoke-UpdateGit {
-    param([string[]]$Arguments)
-    & git @Arguments 2>&1 | ForEach-Object { Write-Info $_ }
-    if ($LASTEXITCODE -ne 0) { throw "git $($Arguments -join ' ') failed (exit $LASTEXITCODE)" }
-}
-
 function Get-Version {
-    if (Test-Path $VersionFile) {
-        return (Get-Content $VersionFile -Raw -Encoding UTF8).Trim()
+    if (Test-Path -LiteralPath $VersionFile) {
+        $value = [string](Get-Content -LiteralPath $VersionFile -Raw -Encoding UTF8)
+        if ($value.Trim()) { return $value.Trim() }
     }
     return 'unknown'
 }
+
+if ($DryRun) {
+    Write-Info '[DRY RUN] 仅预演。'
+    if ($CheckCapabilities) { Write-Info '-CheckCapabilities 未测：原操作需要联网下载，已跳过。' }
+    elseif ($ReinstallLocal -and -not $Check) {
+        Write-Info '使用当前目录执行本地重装，核对服务名和文件时间戳。'
+        if ($SkipVerify) { Write-Info '跳过自检（-SkipVerify）' } else { Write-Info '运行自检。' }
+    } else { Write-Info '仅查询本地版本和工作树。' }
+    exit 0
+}
+if ($CheckCapabilities) { Write-Fail '-CheckCapabilities 未测：原操作需要联网下载，已跳过。'; exit 1 }
+if ($Check -and $ReinstallLocal) { Write-Fail '-Check 与 -ReinstallLocal / -NoPull 互斥。'; exit 2 }
+if (-not $ReinstallLocal -and ($WithTools -or $IdaRoot -or $SkipVerify -or $SkipCapabilities)) {
+    Write-Fail '重装选项需要显式指定 -ReinstallLocal 或 -NoPull。'
+    exit 2
+}
+
+$version = Get-Version
+Write-Info "本地版本：$version"
+if (-not $ReinstallLocal) {
+    Write-Info '仅查询本地状态，来源未确认。原作者跟踪请交由维护者确认来源，手动固定完整提交后用 fork/check.py 只读比对。'
+    Write-Info '确认使用当前目录重装时，显式指定 -ReinstallLocal（兼容 -NoPull）。'
+    Show-LocalStatus
+    exit 0
+}
+
+Write-Step '1/6  本地重装，使用当前目录内容'
+$AgentDir = if ($env:SEEP_AGENT_DIR) {
+    $env:SEEP_AGENT_DIR
+} elseif ($env:PI_CODING_AGENT_DIR) {
+    $env:PI_CODING_AGENT_DIR
+} elseif ($env:USERPROFILE) {
+    Join-Path $env:USERPROFILE '.pi\agent'
+} else {
+    Join-Path $env:HOME '.pi/agent'
+}
+$AgentDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($AgentDir)
+$ChangeLogFile = Join-Path $Root 'CHANGELOG.md'
+$McpJson   = Join-Path $AgentDir 'mcp.json'
 
 function Get-McpServerKeys {
     if (-not (Test-Path -LiteralPath $McpJson)) { return @() }
@@ -124,114 +158,7 @@ function Get-McpServerKeys {
     return @()
 }
 
-function Test-ProxyPort {
-    param([int[]]$Ports)
-    foreach ($p in $Ports) {
-        $c = Get-NetTCPConnection -LocalPort $p -State Listen -ErrorAction SilentlyContinue
-        if ($c) { return $p }
-    }
-    return $null
-}
-
-# -----------------------------------------------------------------------------
-# 0. 前置检查
-# -----------------------------------------------------------------------------
-Write-Host @"
-================================================================================
-          Seep Reverse Lab — 已有用户一键更新 (Updater)
-================================================================================
-  工作台根目录: $Root
-"@ -ForegroundColor Cyan
-
-$oldVersion = Get-Version
-$isGitRepo = Test-Path (Join-Path $Root '.git')
-
-if ($DryRun) {
-    Write-Info '[DRY RUN] 仅显示计划，未联网或修改文件。'
-    if ($Check) { Write-Info '检查远程版本' }
-    elseif ($CheckCapabilities) { Write-Info '补齐外部能力包（install-capabilities.ps1 -Only all）' }
-    else {
-        Write-Info $(if ($NoPull) { '跳过 git pull（-NoPull）' } else { '探测代理并拉取代码' })
-        Write-Info '打印 CHANGELOG，调用 setup/install.ps1 增量同步，校验用户数据'
-        Write-Info $(if ($SkipCapabilities) { '跳过能力包（-SkipCapabilities）' } elseif ($WithTools) { '补齐能力包（-WithTools）' } else { '默认可选组件' })
-        Write-Info $(if ($SkipVerify) { '跳过自检（-SkipVerify）' } else { '运行 setup/verify.ps1 -Detailed' })
-    }
-    exit 0
-}
-
-if ($Check) {
-    Write-Host "`n>>> 正在检查远程最新版本..." -ForegroundColor Cyan
-    $proxyPort = Test-ProxyPort -Ports @(10808, 7897, 7890)
-    $proxyArgs = @()
-    if ($proxyPort) {
-        $proxyArgs = @('-c', "http.proxy=http://127.0.0.1:$proxyPort", '-c', "https.proxy=http://127.0.0.1:$proxyPort")
-    }
-    
-    if ($isGitRepo) {
-        Push-Location $Root
-        try {
-            $remoteLine = (& git @proxyArgs ls-remote origin refs/heads/main 2>$null)
-            $remoteExit = $LASTEXITCODE
-            $localSha = (& git rev-parse HEAD 2>$null)
-            if ($remoteExit -eq 0 -and $LASTEXITCODE -eq 0 -and $remoteLine -and $localSha) {
-                $remoteSha = ($remoteLine -split '\s+')[0]
-                if ($remoteSha -eq $localSha) {
-                    Write-Host "  [OK] 当前工作台已是最新版本 (v$oldVersion, commit $($localSha.Substring(0,7)))" -ForegroundColor Green
-                    exit 0
-                } else {
-                    Write-Host "  [UPDATE] 检测到远程仓库有新版本/新提交！(本地: $($localSha.Substring(0,7)), 远程: $($remoteSha.Substring(0,7)))" -ForegroundColor Yellow
-                    Write-Host "  提示: 双击 update.bat 或执行 powershell setup/update.ps1 即可一键更新。" -ForegroundColor Cyan
-                    exit 2
-                }
-            }
-        } finally {
-            Pop-Location
-        }
-    }
-
-    try {
-        $url = 'https://raw.githubusercontent.com/angusdevgo/Seep-Reverse-Lab/main/VERSION'
-        $handler = New-Object System.Net.Http.HttpClientHandler
-        if ($proxyPort) {
-            $handler.Proxy = New-Object System.Net.WebProxy("http://127.0.0.1:$proxyPort")
-        }
-        $client = New-Object System.Net.Http.HttpClient($handler)
-        $client.Timeout = [TimeSpan]::FromSeconds(5)
-        $task = $client.GetStringAsync($url)
-        $task.Wait()
-        $rVer = $task.Result.Trim()
-        if (-not $rVer) { throw 'Empty remote version' }
-        if ($rVer -and $rVer -ne $oldVersion) {
-            Write-Host "  [UPDATE] 检测到新版本 v$rVer 发布！(当前本地版本: v$oldVersion)" -ForegroundColor Yellow
-            Write-Host "  提示: 双击 update.bat 或执行 powershell setup/update.ps1 即可一键更新。" -ForegroundColor Cyan
-            exit 2
-        } else {
-            Write-Host "  [OK] 当前工作台已是最新版本 (v$oldVersion)" -ForegroundColor Green
-            exit 0
-        }
-    } catch {
-        Write-Host "  [..] 暂时无法连接远程检测版本 (当前本地版本: v$oldVersion)" -ForegroundColor Gray
-        exit 1
-    }
-}
-
-Write-Host "  当前版本    : v$oldVersion" -ForegroundColor White
-Write-Host "  Git 仓库    : $(if ($isGitRepo) { '是（支持 git pull）' } else { '否（压缩包部署）' })" -ForegroundColor White
-Write-Host "  运行模式    : $(if ($CheckCapabilities) { '仅补外部能力包（不动代码）' } else { '正常更新' })" -ForegroundColor White
-
-# -CheckCapabilities 短路：不动代码、不重装配置，只补能力包，适合「网络拉不动代码但缺 ffmpeg/frida」
-if ($CheckCapabilities) {
-    $capScript = Join-Path $ScriptDir 'install-capabilities.ps1'
-    if (-not (Test-Path $capScript)) { Write-Fail '缺少 setup\install-capabilities.ps1'; exit 1 }
-    Write-Step '补齐外部能力包'
-    $capExit = Invoke-UpdateScript -Path $capScript -Parameters @{ Only = 'all' }
-    if ($capExit -ne 0) { exit $capExit }
-    Write-Host ''
-    Write-Host '  完成。若本次新装了 ffmpeg / frida，请完全重启 Agent 会话让 PATH 生效。' -ForegroundColor Cyan
-    exit 0
-}
-
-# 记录更新前的用户自有数据指纹
+# 记录重装前的服务名与文件时间戳
 $beforeMcpKeys = @(Get-McpServerKeys)
 Write-Info "更新前 mcp.json 中的 MCP 服务: $(if ($beforeMcpKeys.Count) { $beforeMcpKeys -join ', ' } else { '（无）' })"
 
@@ -246,87 +173,9 @@ foreach ($f in $userDataFiles) {
         $userDataStamp[$f] = (Get-Item -LiteralPath $f).LastWriteTimeUtc.Ticks
     }
 }
-Write-Info "受保护的用户自有数据: $(($userDataFiles | ForEach-Object { Split-Path $_ -Leaf }) -join ', ')"
+Write-Info "检查文件时间戳: $(($userDataFiles | ForEach-Object { Split-Path $_ -Leaf }) -join ', ')"
 
-# -----------------------------------------------------------------------------
-# 1. 拉取最新代码
-# -----------------------------------------------------------------------------
-Write-Step '1/6  拉取最新代码'
-
-if ($NoPull) {
-    Write-Info '已指定 -NoPull，跳过 git pull（适用于手动下载压缩包覆盖的场景）'
-} elseif (-not $isGitRepo) {
-    $hasGit = Get-Command git -ErrorAction SilentlyContinue
-    if ($hasGit) {
-        Write-Info '检测到本机已安装 Git，正在将当前目录自动关联并初始化至远程仓库...'
-        Push-Location $Root
-        try {
-            Invoke-UpdateGit -Arguments @('init')
-            Invoke-UpdateGit -Arguments @('remote', 'add', 'origin', 'https://github.com/angusdevgo/Seep-Reverse-Lab.git')
-            Invoke-UpdateGit -Arguments @('remote', 'set-url', 'origin', 'https://github.com/angusdevgo/Seep-Reverse-Lab.git')
-            Write-Info '正在从远程仓库高速拉取最新代码...'
-            Invoke-UpdateGit -Arguments @('fetch', 'origin', 'main')
-            Invoke-UpdateGit -Arguments @('reset', '--mixed', 'origin/main')
-            Write-Ok '已成功将当前工作台关联并更新至最新版本！'
-            $isGitRepo = $true
-        } catch {
-            Write-Fail "自动关联拉取失败: $_"
-            exit 1
-        } finally {
-            Pop-Location
-        }
-    } else {
-        Write-Warn2 '当前目录不是 Git 仓库且本机未检测到 Git 命令，无法自动拉取。'
-        Write-Info '若需更新，可从 GitHub 仓库下载最新压缩包覆盖后重跑本脚本。'
-        exit 1
-    }
-} else {
-    $proxyPort = Test-ProxyPort -Ports @(10808, 7897, 7890)
-    if ($proxyPort) {
-        Write-Info "检测到可用代理端口: $proxyPort"
-        $proxyArgs = @('-c', "http.proxy=http://127.0.0.1:$proxyPort", '-c', "https.proxy=http://127.0.0.1:$proxyPort")
-    } else {
-        Write-Info '未检测到常见代理端口，尝试直连'
-        $proxyArgs = @()
-    }
-
-    Push-Location $Root
-    try {
-        # 先检查是否有本地未提交改动（避免 rebase 被阻断）
-        $dirty = & git status --porcelain 2>$null
-        if ($LASTEXITCODE -ne 0) { Write-Fail 'git status failed'; exit 1 }
-        if ($dirty) {
-            Write-Warn2 "工作区存在 $($dirty.Count) 项本地改动，将先暂存（stash）再拉取"
-            & git stash push -u -m "seep-update-autostash-$(Get-Date -Format 'yyyyMMdd-HHmmss')" 2>&1 | ForEach-Object { Write-Info $_ }
-            if ($LASTEXITCODE -ne 0) { Write-Fail 'git stash failed'; exit 1 }
-            $script:Stashed = $true
-        }
-
-        & git @proxyArgs pull --rebase origin main 2>&1 | ForEach-Object { Write-Info $_ }
-        if ($LASTEXITCODE -ne 0) {
-            Write-Fail 'git pull 失败（可能是网络或代理问题）'
-            Write-Info '可尝试：git -c http.proxy=http://127.0.0.1:<你的端口> pull --rebase origin main'
-            Write-Info '或使用 -NoPull 参数：先手动下载最新压缩包覆盖，再运行 update.ps1 -NoPull'
-            if ($script:Stashed) { Write-Warn2 '本地改动仍保存在 git stash 中，可用 git stash pop 恢复' }
-            exit 1
-        }
-        Write-Ok '代码已更新到最新版本'
-    } finally {
-        Pop-Location
-    }
-}
-
-# -----------------------------------------------------------------------------
-# 2. 版本对比与变更说明
-# -----------------------------------------------------------------------------
-Write-Step '2/6  版本变更说明'
-
-$newVersion = Get-Version
-if ($oldVersion -eq $newVersion) {
-    Write-Info "版本未变化（v$newVersion）—— 将执行一次幂等重同步（补齐可能缺失的组件）"
-} else {
-    Write-Ok "版本已更新: v$oldVersion  ->  v$newVersion"
-}
+Write-Step '2/6  本地版本说明'
 
 if (Test-Path $ChangeLogFile) {
     $lines = Get-Content $ChangeLogFile -Encoding UTF8
@@ -337,7 +186,7 @@ if (Test-Path $ChangeLogFile) {
         }
     }
     if ($start -ge 0) {
-        Write-Host "`n  ---------- 本次版本变更摘要 ----------" -ForegroundColor Yellow
+        Write-Host "`n  ---------- 本地版本摘要 ----------" -ForegroundColor Yellow
         $lines[$start..($end - 1)] | ForEach-Object { Write-Host "  $_" -ForegroundColor Gray }
         Write-Host "  --------------------------------------`n" -ForegroundColor Yellow
     }
@@ -366,9 +215,9 @@ if ($installExit -ne 0) {
 }
 
 # -----------------------------------------------------------------------------
-# 4. 用户自有数据零丢失校验
+# 4. 核对服务名和文件时间戳
 # -----------------------------------------------------------------------------
-Write-Step '4/6  用户自有数据零丢失校验'
+Write-Step '4/6  核对服务名和文件时间戳'
 
 $afterMcpKeys = @(Get-McpServerKeys)
 $lostKeys = @($beforeMcpKeys | Where-Object { $afterMcpKeys -notcontains $_ })
@@ -380,15 +229,15 @@ if ($lostKeys.Count -gt 0) {
     Write-Info "请从备份目录恢复: $AgentDir\backup-*\mcp.json"
 } else {
     if ($beforeMcpKeys.Count -gt 0) {
-        Write-Ok "原有 MCP 服务全部保留（$($beforeMcpKeys.Count) 个: $($beforeMcpKeys -join ', ')）"
+        Write-Ok "原有 MCP 服务名仍在（$($beforeMcpKeys.Count) 个: $($beforeMcpKeys -join ', ')）"
     } else {
-        Write-Ok '原有 MCP 服务全部保留（更新前为空）'
+        Write-Ok '重装前无服务名可比对'
     }
 }
 if ($addedKeys.Count -gt 0) {
-    Write-Ok "新增标准 MCP 服务: $($addedKeys -join ', ')"
+    Write-Ok "新增 MCP 服务名: $($addedKeys -join ', ')"
 } else {
-    Write-Info '无新增 MCP 服务（已是最新）'
+    Write-Info '无新增 MCP 服务名'
 }
 
 $tampered = @()
@@ -400,9 +249,9 @@ foreach ($f in $userDataStamp.Keys) {
 }
 if ($tampered.Count -gt 0) {
     Add-UpdateFailure 'user-data-preservation'
-    Write-Warn2 "以下用户数据被改动（通常不应发生）: $($tampered -join ', ')"
+    Write-Warn2 "以下文件缺失或修改时间有变化: $($tampered -join ', ')"
 } else {
-    Write-Ok 'models.json / auth.json / lab-mode.flag 均未被触碰'
+    Write-Info "已比对 $($userDataStamp.Count) 个文件的修改时间，未比对文件内容。"
 }
 
 # -----------------------------------------------------------------------------
@@ -412,7 +261,7 @@ if (-not $SkipVerify) {
     Write-Step '5/6  官方基准自检'
     $verifyExit = Invoke-UpdateScript -Path (Join-Path $ScriptDir 'verify.ps1') -Parameters @{ Detailed = $true }
     if ($verifyExit -eq 0) {
-        Write-Ok '自检全部通过'
+        Write-Ok '自检脚本返回 0'
     } else {
         Add-UpdateFailure 'verify.ps1' $verifyExit
         Write-Warn2 '自检存在未通过项，请查看上方红色标记'
@@ -422,102 +271,17 @@ if (-not $SkipVerify) {
 }
 
 # -----------------------------------------------------------------------------
-# 6. 更新报告
+# 6. 本地重装报告
 # -----------------------------------------------------------------------------
-Write-Step '6/6  更新完成报告'
+Write-Step '6/6  本地重装报告'
 
 Write-Host "`n================================================================================" -ForegroundColor White
 if ($script:ExitCode -eq 0) {
-    Write-Host ("  Seep Lab更新完成:  v{0}  ->  v{1}" -f $oldVersion, $newVersion) -ForegroundColor Green
+    Write-Host "  本地重装完成：v$version" -ForegroundColor Green
 } else {
-    Write-Fail "更新失败：$($script:Failures -join ', ')"
+    Write-Fail "本地重装失败：$($script:Failures -join ', ')"
 }
 Write-Host "================================================================================" -ForegroundColor White
-
-# -----------------------------------------------------------------------------
-# 能力看板：区分「文件在不在」与「这个工具现在能不能真跑」
-# 外部依赖（ffmpeg / frida / APKiD / Aotopsy / nuclei / ffuf）不在仓库里，
-# 只看文件在位会给出「全绿但一半工具不可用」的假象。
-# -----------------------------------------------------------------------------
-$capRows = @()
-$webLib = Join-Path $Root 'Tool\scripts\lib\WebToolbox.ps1'
-$andLib = Join-Path $Root 'Tool\scripts\lib\AndroidToolbox.ps1'
-if (Test-Path $webLib) { . $webLib }
-if (Test-Path $andLib) { . $andLib }
-if (Get-Command Get-WebToolboxStatus -ErrorAction SilentlyContinue) {
-    try {
-        foreach ($t in (Get-WebToolboxStatus).Tools) {
-            $capRows += [pscustomobject]@{ G = 'Web'; T = $t.Tool; R = [bool]$t.Ready }
-        }
-    }
-    catch { }
-}
-if (Get-Command Get-AndroidToolboxStatus -ErrorAction SilentlyContinue) {
-    try {
-        foreach ($t in (Get-AndroidToolboxStatus).Tools) {
-            $capRows += [pscustomobject]@{ G = 'Android'; T = $t.Tool; R = [bool]$t.Ready }
-        }
-    }
-    catch { }
-}
-$capMissing = @($capRows | Where-Object { -not $_.R })
-
-# 动态统计，避免版本迭代后报告里的数字过时
-$skillDirs  = @(Get-ChildItem (Join-Path $Root 'Tool\skill') -Directory -ErrorAction SilentlyContinue)
-$safeCount  = 0
-$safeDir    = Join-Path $Root 'Tool\skill\safe-skills'
-if (Test-Path $safeDir) { $safeCount = @(Get-ChildItem $safeDir -Directory).Count }
-$skillTotal = $skillDirs.Count - 1 + $safeCount
-$serverPy   = Join-Path $Root 'Tool\mcp\seep_mcp_server.py'
-$toolTotal  = if (Test-Path $serverPy) {
-    @(Select-String -Path $serverPy -Pattern '^def seep_\w+\(' -AllMatches).Count
-} else { 0 }
-
-Write-Host ''
-Write-Host '  本次同步:' -ForegroundColor White
-Write-Host ("    · 逆向技能 {0} 个（Tool\skill 下 {1} 个目录）" -f $skillTotal, $skillDirs.Count) -ForegroundColor Gray
-Write-Host ("    · MCP 工具定义 {0} 个" -f $toolTotal) -ForegroundColor Gray
-Write-Host '    · 提示词 (seep-system.md / AGENTS.md) 与安全扩展' -ForegroundColor Gray
-Write-Host '    · mcp.json 合并与保留状态见上方步骤结果' -ForegroundColor Gray
-Write-Host '    · 内置工具箱与知识库自检状态见上方步骤结果' -ForegroundColor Gray
-
-if ($capRows.Count -gt 0) {
-    Write-Host ''
-    Write-Host '  外部能力:' -ForegroundColor White
-    foreach ($r in $capRows) {
-        $mark  = if ($r.R) { '[READY]  ' } else { '[MISSING]' }
-        $color = if ($r.R) { 'Green' } else { 'Yellow' }
-        Write-Host ("    {0} {1,-14} ({2})" -f $mark, $r.T, $r.G) -ForegroundColor $color
-    }
-    if ($capMissing.Count -gt 0) {
-        Write-Host ''
-        Write-Host '  缺件不影响 MCP 启动：相关工具会返回明确的修复指引，其余工具照常工作。' -ForegroundColor DarkGray
-        Write-Host '  一条命令全补: powershell -File setup\install-capabilities.ps1 -Only all' -ForegroundColor Yellow
-    }
-}
-
-Write-Host ''
-Write-Host "  下一步（顺序不能跳）:" -ForegroundColor White
-Write-Host @"
-
-    1) 完全关闭并重新打开 Agent 会话
-       Pi 与 DSH 都要整个进程退出重开。
-       仅刷新或 re-load 不够 —— MCP 工具是启动时握手的，
-       不重开就看不到新工具，也读不到新 Skill。
-    2) 在对话框中发送:  lab：
-       即可继续开工
-
-  如需回滚:
-    · 配置备份位于: $AgentDir\backup-<时间戳>\
-    · 代码回滚:     git -C "$Root" log --oneline -10  然后 git reset --hard <commit>
-
-"@ -ForegroundColor Cyan
-
-if ($script:Stashed) {
-    Write-Host "  [!!] 你之前的本地改动已自动 stash 保存，恢复命令:" -ForegroundColor Yellow
-    Write-Host "       git -C `"$Root`" stash pop" -ForegroundColor Yellow
-    Write-Host ""
-}
 
 if ($script:Warnings.Count -gt 0) {
     Write-Host "  关注项:" -ForegroundColor Yellow
