@@ -170,6 +170,42 @@
       "acceptance": ["python -B -m unittest discover -s setup -p test_case_init_files.py -v（6 项）"],
       "introduction": {"method": "first-add", "expected_commit": "3b371525c2f72465dea16cd5264191e53cf4c624"},
       "remove_when": "上游等效回归覆盖文件、目录、链接、中断与并发场景"
+    },
+    {
+      "id": "UPDATE-DRYRUN-EXIT",
+      "purpose": "让更新预览在外部调用前退出，向调用者传递必选步骤失败，区分可选失败和主动跳过。",
+      "owner": "fork 维护者",
+      "paths": ["update.ps1", "setup/update.ps1", "setup/update.sh", "setup/install.sh"],
+      "upstream_dependencies": [
+        {"path": "setup/install.ps1", "kind": "file", "trigger": "参数、目标根或返回码改变时核对更新调用和数据保留检查"},
+        {"path": "setup/verify.ps1", "kind": "file", "trigger": "核对 Detailed 自检返回码"},
+        {"path": "setup/verify.sh", "kind": "file", "trigger": "核对 Bash 自检返回码"},
+        {"path": "setup/install-capabilities.ps1", "kind": "file", "trigger": "复核单独补齐能力时的失败传递"},
+        {"path": "setup/install-capabilities.sh", "kind": "file", "trigger": "复核单独调用与可选管道的不同处理"},
+        {"path": "setup/mcp-merge.py", "kind": "file", "trigger": "复核自定义服务保留和合并失败处理"},
+        {"path": "setup/generate-configs.py", "kind": "file", "trigger": "复核 dsh-skills 参数及生成失败的返回码"},
+        {"path": "setup/dsh-plugin-setup.py", "kind": "file", "trigger": "复核插件失败后的回退路径"},
+        {"path": "setup/dsh-merge.py", "kind": "file", "trigger": "复核可选回退失败的报告"},
+        {"path": "setup/verify-dsh.py", "kind": "file", "trigger": "复核跳过 DSH 时的自检条件"}
+      ],
+      "acceptance": ["python -B -m unittest discover -s setup -p test_update_dryrun_exit.py -v（14 项，临时根与替身）", "核对预览零写入、模拟外部调用、必选失败及入口退出码。PowerShell 服务保留仅同根验证通过。主会话复现双根漏报：默认根 A 与 SEEP_AGENT_DIR 指向的 B 不同，替身只删 B 的虚构服务时仍退出 0，同根退出 1。双根待 #07 修正并复验。"],
+      "introduction": {"method": "first-change", "expected_commit": "20c7db67fee60092c4252bb0fa4a303517a3b3b7"},
+      "remove_when": "上游等效实现通过离线回归，且 #07 双根保留检查已验收"
+    },
+    {
+      "id": "UPDATE-DRYRUN-TESTS",
+      "purpose": "以脚本副本、模拟用户目录及命令替身验证更新预览和退出码。",
+      "owner": "fork 维护者",
+      "paths": ["setup/test_update_dryrun_exit.py"],
+      "upstream_dependencies": [
+        {"path": "update.ps1", "kind": "file", "trigger": "参数、调用顺序或退出码改变时复核替身和断言"},
+        {"path": "setup/update.ps1", "kind": "file", "trigger": "参数、调用顺序或退出码改变时复核替身和断言"},
+        {"path": "setup/update.sh", "kind": "file", "trigger": "参数、调用顺序或退出码改变时复核替身和断言"},
+        {"path": "setup/install.sh", "kind": "file", "trigger": "参数、调用顺序或退出码改变时复核替身和断言"}
+      ],
+      "acceptance": ["python -B -m unittest discover -s setup -p test_update_dryrun_exit.py -v（14 项，临时根与替身）"],
+      "introduction": {"method": "first-add", "expected_commit": "20c7db67fee60092c4252bb0fa4a303517a3b3b7"},
+      "remove_when": "上游提供覆盖两种 shell 和根入口的等效离线回归"
     }
   ]
 }
