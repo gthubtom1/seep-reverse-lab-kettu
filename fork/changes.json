@@ -263,6 +263,32 @@
       "acceptance": ["python -IB setup/test_kettu_python_preflight.py -v（Windows PowerShell 和 PowerShell 7 各 16 项）", "核对 3.11 边界、显式失败、自动回落、运行时异常、依赖失败与修复、跳过组合和空服务清单。仅验模拟输出，宿主实际调用另验。"],
       "introduction": {"method": "first-add", "expected_commit": "84f9ca466e3545b9cd37a1a7a9802c3764262269"},
       "remove_when": "上游提供覆盖预检失败零写入、依赖降级和服务摘要的等效双引擎离线测试"
+    },
+    {
+      "id": "MCP-MERGE-GUARD",
+      "purpose": "#02a 仅保护 Python 合并器。保留用户字段和第三方条目，已有受管条目的启动配置需要变更时，按独立旧模板核验 command 和 args，冲突时停止写入。",
+      "owner": "fork 维护者",
+      "paths": ["setup/mcp-merge.py"],
+      "upstream_dependencies": [
+        {"path": "Tool/mcp/mcp.json.template", "kind": "file", "trigger": "默认模板或占位符变化时复核启动字段与旧版归属依据"},
+        {"path": "setup/install.sh", "kind": "file", "trigger": "复核目标路径、冲突返回码和旧模板来源。当前调用方仍需通过 --previous-template 提供独立且已展开占位符的旧模板"}
+      ],
+      "acceptance": ["python -IB setup/test_mcp_merge.py -v（20 项，模拟模板和临时目标）", "核对缺少或不匹配的归属依据时拒绝更改启动配置，匹配后仅更新指定启动字段。复验备份、重试、预览和写入失败保留原件。PowerShell 合并路径及调用方提供旧模板仍需单独验收。"],
+      "introduction": {"method": "first-change", "expected_commit": "6cd5e6b6697f252a2f4f9c23a5f7484b6a432070"},
+      "remove_when": "上游 Python 合并器具备等效归属校验、用户字段保护、备份和失败处理，且通过离线回归和调用方旧模板交接验收"
+    },
+    {
+      "id": "MCP-MERGE-TESTS",
+      "purpose": "用模拟 JSON、临时目录和文件系统故障验证 #02a Python 合并器的数据保留与冲突处理。",
+      "owner": "fork 维护者",
+      "paths": ["setup/test_mcp_merge.py"],
+      "upstream_dependencies": [
+        {"path": "setup/mcp-merge.py", "kind": "file", "trigger": "命令行、归属规则、备份或返回码变化时核对临时样本与断言"},
+        {"path": "Tool/mcp/mcp.json.template", "kind": "file", "trigger": "核对模拟模板字段和仅缺失时添加的服务范围"}
+      ],
+      "acceptance": ["python -IB setup/test_mcp_merge.py -v（20 项）", "核对损坏数据、同名冲突、独立旧模板、遗漏 args、深层字段、BOM、幂等重试、预览、强制重建边界及模拟 I/O 失败。"],
+      "introduction": {"method": "first-change", "expected_commit": "6cd5e6b6697f252a2f4f9c23a5f7484b6a432070"},
+      "remove_when": "上游提供等效 Python CLI 离线测试，覆盖归属冲突、保留用户数据、重试和失败零写入"
     }
   ]
 }
