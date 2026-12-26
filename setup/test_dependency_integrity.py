@@ -79,6 +79,15 @@ class NodeOnly(unittest.TestCase):
         lock.write_text('{"packages":{"node_modules/stub":{"version":"1.0.0"},'
                         '"node_modules/extra":{"version":"2.0.0","optional":true}}}', encoding='utf8')
         self.assertEqual(self.run_helper('--node-only').returncode, 0)
+        # 离线归档按运行时依赖打包：仅开发依赖允许整目录不带根 package.json，
+        # 但存在时必须与锁定版本一致（对应 chrome-devtools-frontend 实例）。
+        lock.write_text('{"packages":{"node_modules/stub":{"version":"1.0.0"},'
+                        '"node_modules/vendored":{"version":"1.0.0","dev":true}}}', encoding='utf8')
+        self.assertEqual(self.run_helper('--node-only').returncode, 0)
+        with ZipFile(self.folders[1] / 'node_modules.zip', 'a') as archive:
+            archive.writestr('node_modules/vendored/package.json',
+                             '{"name":"vendored","version":"2.0.0"}')
+        self.assertNotEqual(self.run_helper('--node-only').returncode, 0)
 
     def test_missing_archive_even_with_existing_directory(self):
         first, second = self.folders

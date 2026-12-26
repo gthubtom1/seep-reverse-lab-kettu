@@ -88,7 +88,9 @@ def pinned_versions(lock):
         version = item.get('version')
         if not isinstance(version, str) or not version:
             raise ValueError(f'missing lock version: {key}')
-        versions[key.removeprefix('node_modules/')] = version, item.get('optional') is True
+        versions[key.removeprefix('node_modules/')] = dict(
+            version=version, optional=item.get('optional') is True,
+            dev=item.get('dev') is True and item.get('optional') is not True)
     return versions
 
 
@@ -112,10 +114,13 @@ def verify_metadata(archive, files, lock):
     if '.package-lock.json' in files:
         locks.append(read_object(archive.read(files['.package-lock.json']), '.package-lock.json'))
     for data in locks:
-        for name, (expected, optional) in pinned_versions(data).items():
-            if optional and name not in actual:
+        for name, pinned in pinned_versions(data).items():
+            # 仅开发或可选依赖允许缺省：离线归档按运行时依赖打包，这类包
+            # 可能整目录不带根 package.json（如 chrome-devtools-frontend 的
+            # Chromium 源码树）。一旦存在就仍按锁定版本核对。
+            if (pinned['optional'] or pinned['dev']) and name not in actual:
                 continue
-            if actual.get(name) != expected:
+            if actual.get(name) != pinned['version']:
                 raise ValueError(f'missing package or lock mismatch: {name}')
 
 
