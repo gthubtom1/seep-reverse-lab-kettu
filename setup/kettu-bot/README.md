@@ -10,9 +10,9 @@
 
 `v1/seep-workbench/current/bot/entry.json`、`resources.json` 和 `seep-kettu*` 属于旧私有部署，轻量版无需补装。若角色仍指向旧入口、摘要缺失或配置不符，保留现场，将版本、路线和脱敏后的差异反馈给维护者。不要复制旧备份或创建空文件来满足旧路径。
 
-## 新电脑安装与交接（#05）
+## 新电脑安装与交接（#05、#07）
 
-1. **准备安装**。`-AgentDir` 和 `-SharedSkillsDir` 分别默认指向 `%USERPROFILE%\.pi\agent` 和 `%USERPROFILE%\.agents\skills`。脚本先检查现有的 Pi 配置。遇到损坏的 JSON、重复键、结构异常或同名服务的启动命令和参数有冲突时会停止。请核对报错文件与备份后再重试。确认版本和参数后，在仓库根运行以下命令。
+1. **准备安装**。`-AgentDir` 和 `-SharedSkillsDir` 分别默认指向 `%USERPROFILE%\.pi\agent` 和 `%USERPROFILE%\.agents\skills`。Pi 根目录依次采用显式 `-AgentDir`、`SEEP_AGENT_DIR`、`PI_CODING_AGENT_DIR`、默认目录。相对路径按启动目录解析，避免将 Pi、共享和状态根互相嵌套。脚本先检查现有的 Pi 配置。遇到损坏的 JSON、重复键、结构异常或同名服务的启动命令和参数有冲突时会停止。请核对报错文件与备份后再重试。确认版本和参数后，在仓库根运行以下命令。
 
    ```powershell
    powershell -NoProfile -ExecutionPolicy Bypass -File .\setup\kettu-bot\install-kettu-bot.ps1
@@ -22,9 +22,9 @@
 
    - `-Python` 指定解释器，省略时自动探测。写入前检查 Python 3.11+ 和隔离启动，指定的解释器未通过检查即停止。缺 `mcp` 时默认调用 `setup/install-python.ps1`，补装或复检失败即停止。`-SkipDeps` 跳过补装、离线包解压和 JS 构建，仍做预检和导入检查。此时若导入失败，`degraded=true`，跳过 `seep` 服务，其他服务独立判断。
    - Node 服务需找到 Node 和对应入口，Playwright 还需 `node_modules`。`-IdaRoot` 优先于 `SEEP_IDA_ROOT`，目录中有 `ida.exe` 才调用 IDA 安装助手，取得配置后才纳入服务。`-SkipIda` 跳过该助手和服务。`-SkipDeps` 会让该助手跳过 pip 安装，仍检查本地已有文件。
-   - 脚本在 `agent_dir` 写入 `AGENTS.md`、`seep-system.md`，移除旧 `SYSTEM.md`，在 `extensions/` 安装 `security-audit-interceptor.ts`、`load-system-prompt.ts` 和 `cmd-guard`。
-   - 默认将库存脚本复制到 `agent_dir/seep-inventory/tool_inventory.py` 并在已安装的 `AGENTS.md` 写入调用路径。`-SkipInventory` 跳过两项，`tool_inventory` 为 `null`。源脚本缺失时仅告警，摘要仍可能列出路径，需核实文件。
-   - `Tool/skill` 复制到 `shared_skills_dir`，排除 `update`，展平 `safe-skills`，先移走同名目录做备份。`-SkipSkills` 跳过复制和清单生成，`shared_skills_manifest` 为 `null`。
+   - 脚本在 `agent_dir` 写入 `AGENTS.md`、`seep-system.md`，保留旧 `SYSTEM.md`，在 `extensions/` 安装 `security-audit-interceptor.ts`、`load-system-prompt.ts` 和 `cmd-guard`。
+   - 默认将库存脚本复制到 `agent_dir/seep-inventory/tool_inventory.py` 并在已安装的 `AGENTS.md` 写入调用路径。`-SkipInventory` 跳过两项，`tool_inventory` 为 `null`。源脚本缺失时告警，摘要也将此项留空。用户的 `tools.json` 不属于安装文件。
+   - `Tool/skill` 复制到 `shared_skills_dir`，排除 `update`，展平 `safe-skills`，发现无收据的同名目录会停止。已受管目录只更新内容未被改动的文件。`-SkipSkills` 跳过复制和清单生成，`shared_skills_manifest` 和 `shared_receipt` 均为 `null`。
 
 3. **核对 MCP 加载路径**。`mcp_services` 仅列出本次生成的服务，`degraded` 只反映 Python 的 `mcp` 导入情况。服务列表为空时，`state/kettu-mcp-add.json` 为 `{}`，`pi_mcp` 为 `null`，跳过 Pi 的 `mcp.json` 写入和 Kettu 登记。跳过的项目可能留有旧文件或旧条目。
 
@@ -37,4 +37,21 @@
 
 5. **更新**。先核对工作树、目标提交、远端和分支跟踪关系，勿假定已配置 `upstream` 或跟踪分支。按维护者确认的版本同步，保留原摘要、清单和备份，核对参数后再重跑轻量安装脚本。对比新旧配置，复核两条加载路径和接单端结果。
 
-6. **恢复与卸载**。已有 Pi 项的备份见 `agent_dir/backup-kettu-bot-*`，共享技能如有备份，按 `state/shared-skills-manifest.json` 的 `backup_directory` 查找。#05 暂无可安全回滚的安装收据。先保存现状，逐项比对备份、归属和后续改动，无法确认时交维护者处理。勿凭 `managed_directories` 直接删除共享目录。勿整份覆盖用户配置或批量移除 Bot 和服务。
+6. **收据与旧安装（#03）**。安装摘要中的 `agent_receipt` 和 `shared_receipt` 分别指向对应根下的 `.seep-install-receipt.json`。收据只记录安装器实际写入的路径、类型、文件大小和摘要；目录归属不覆盖用户新增的子项。Pi 中完全相同的旧文件保留但不接管，遇到不同内容、在用的受管文件缺失或被改动时停止。先核对原件与本地修改，再决定如何处理。更新只清理本次组件中已退役且指纹仍相符的文件及空目录。配置会备份，但不列入卸载清单。
+
+7. **故障与恢复（#04）**。普通 Pi 文件和配置按批备份；轻量安装同时处理共享文件和状态。所有备份准备好后才替换，遇错尝试逆序还原。依赖安装、外部程序、Bot 和服务登记不在此范围内。进程被强制结束或自动恢复失败时，按同一批次后缀核对各根的 `.seep-recovery.json`，逐根预览，确认后加 `--apply`。缺少备份、日志校验失败或文件后来又被修改时先保留现场。不要把备份目录整体复制回去。
+
+   | 范围 | `--agent` 指向 | `--backup` 指向 |
+   |---|---|---|
+   | `pi` | `agent_dir` | 该根下 `backup-kettu-bot-<批次>`、`backup-pi-<批次>` 或 `backup-uninstall-<批次>` |
+   | `shared` | `shared_skills_dir` | `<StateRoot>/backups/shared-skills/<批次>`，或该共享根下的卸载备份 |
+   | `state` | `<StateRoot>/state` | `<StateRoot>/backups/state/<批次>` |
+
+   只为有变化的范围建立备份。使用仓库根下的以下命令预览，将尖括号内的值替换为上表对应路径。
+
+   ```powershell
+   python -IB setup/install_receipt.py recover --scope pi --agent "<Pi 根>" --backup "<Pi 批次备份>"
+   python -IB setup/install_receipt.py remove --scope shared --agent "<共享根>"
+   ```
+
+8. **卸载与快照（#12）**。按安装时的目录设置环境变量后，用 `setup/uninstall.ps1 -DryRun` 或 `setup/uninstall.sh --dry-run` 预览 Pi 卸载。存在收据时仅移除指纹匹配的列明文件和已清空的列明目录；无收据时走旧版兼容流程，保留全部技能目录。共享根单独预览，核对后加 `--apply`。用 `python -IB setup/pi-agent-snapshot.py snapshot before.json --shared-root "<共享根>"` 采集两根，操作后用相同参数生成 `after.json`，再运行 `python -IB setup/pi-agent-snapshot.py diff before.json after.json`。共享根须有有效收据，只比较列明项。省略 `--shared-root` 时只检查 Pi；快照保存到受管目录以外。

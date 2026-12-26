@@ -99,6 +99,44 @@ class UninstallCases:
     def agents(self):
         return {agent: snapshot(agent) for agent in (self.default, self.pi, self.seep)}
 
+    def test_real_receipt_snapshot_roundtrip(self):
+        setup = Path(self.command[-1]).parent
+        helper = shutil.copyfile(SETUP / 'install_receipt.py', setup / 'install_receipt.py')
+        snap = shutil.copyfile(SETUP / 'pi-agent-snapshot.py', setup / 'pi-agent-snapshot.py')
+        self.env.update(SEEP_AGENT_DIR=str(self.seep), PI_CODING_AGENT_DIR=str(self.pi))
+
+        def run(script, *args, code=0):
+            result = subprocess.run([sys.executable, '-IB', script, *args], cwd=self.caller,
+                                    env=self.env, capture_output=True, timeout=15)
+            self.assertEqual(result.returncode, code, result.stderr)
+
+        source = self.prompts.parent
+        example = source / 'skill/demo/first'
+        example.parent.mkdir(parents=True)
+        example.write_bytes(b'owned')
+        install = ['pi', '--agent', self.seep, '--source', source]
+        run(helper, *install)
+        example.rename(example.with_name('second'))
+        run(helper, *install)
+        folder = self.seep / 'skills/demo'
+        self.assertFalse((folder / 'first').exists())
+        (folder / 'local').write_bytes(b'user')
+        run(snap, 'snapshot', 'before.json')
+        before = self.agents()
+        self.invoke(self.dry)
+        self.assertEqual(before, self.agents())
+        self.invoke(self.yes)
+        self.assertFalse((folder / 'second').exists())
+        self.assertEqual((folder / 'local').read_bytes(), b'user')
+        run(snap, 'snapshot', 'removed.json')
+        run(snap, 'diff', 'before.json', 'removed.json', code=1)
+        backup, = self.seep.glob('backup-uninstall-*')
+        self.invoke(self.restore, str(backup))
+        self.assertEqual((folder / 'second').read_bytes(), b'owned')
+        run(snap, 'snapshot', 'restored.json')
+        run(snap, 'diff', 'before.json', 'restored.json')
+        self.assertEqual(snapshot(self.pi), before[self.pi])
+
     def setup_helper(self):
         self.calls = self.root / "calls.jsonl"
         self.helper = Path(self.command[-1]).with_name("install_receipt.py")
