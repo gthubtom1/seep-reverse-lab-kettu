@@ -1,161 +1,267 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""`setup/mcp-merge.py` 契约测试（纯标准库，跨平台可跑）
-
-守住五条合并语义 —— 它们直接决定「更新会不会毁掉用户配置」：
-  1. 用户自加的 MCP 条目一律保留
-  2. playwright 已存在时保留（不覆盖用户的 token）
-  3. seep 总是被 upsert（路径与解释器必须指向当前工作台）
-  4. 写盘前生成备份
-  5. 输入带 UTF-8 BOM 也能正确解析
-
-用法:
-    python setup/test_mcp_merge.py
-退出码: 0 通过 / 1 失败
-"""
+"""离线契约测试。运行 python setup/test_mcp_merge.py。"""
 
 from __future__ import annotations
 
-import io
+import codecs
 import json
 import os
+from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import unittest
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-MERGE = os.path.join(HERE, "mcp-merge.py")
-TEMPLATE = os.path.join(os.path.dirname(HERE), "Tool", "mcp", "mcp.json.template")
-
-FAILS = []
-
-
-def check(cond, name, detail=""):
-    if cond:
-        print("  [PASS] %s" % name)
-    else:
-        print("  [FAIL] %s%s" % (name, ("  -> " + detail) if detail else ""))
-        FAILS.append(name)
-
-
-REPO_ROOT = os.path.dirname(HERE)
-
-
-def run_merge(root, python, target, extra=None, dry=False):
-    cmd = [sys.executable, MERGE, "--root", REPO_ROOT, "--python", python,
-           "--template", TEMPLATE, "--target", target, "--json"]
-    if extra:
-        cmd += extra
-    if dry:
-        cmd.append("--dry-run")
-    proc = subprocess.run(cmd, capture_output=True, text=True,
-                          encoding="utf-8", errors="replace")
-    return proc
-
-
-def load(path):
-    with io.open(path, encoding="utf-8-sig") as f:
-        return json.load(f)
-
-
-def main() -> int:
-    if not os.path.isfile(MERGE):
-        print("[SKIP] 找不到 setup/mcp-merge.py")
-        return 0
-    if not os.path.isfile(TEMPLATE):
-        print("[SKIP] 找不到 Tool/mcp/mcp.json.template")
-        return 0
-
-    print("=== mcp-merge 契约测试 ===")
-    tmp = tempfile.mkdtemp(prefix="seep-merge-")
-    target = os.path.join(tmp, "agent", "mcp.json")
-    os.makedirs(os.path.dirname(target), exist_ok=True)
-
-    # 预置用户资产：自定义条目 + 已存在的 playwright（带真 token）
-    seed = {
-        "mcpServers": {
-            "x64dbg": {"command": "x64dbg-mcp"},
-            "playwright": {
-                "command": "npx",
-                "args": ["-y", "@playwright/mcp@latest", "--extension"],
-                "env": {"PLAYWRIGHT_MCP_EXTENSION_TOKEN": "user-real-token"},
-            },
-        }
+MERGE = Path(__file__).resolve().with_name("mcp-merge.py")
+TEMPLATE = {
+    "mcpServers": {
+        "seep": {"command": "<SEEP_PYTHON>", "args": ["<SEEP_ROOT>/fixture.py"],
+                 "env": {"TEST": "default"}},
+        "js-reverse": {"command": "fake-js", "args": ["fixture"]},
+        "playwright": {"command": "fake-browser"},
+        "ida": {"command": "<IDA_PYTHON>", "args": ["<IDA_ROOT>/fixture.py"]},
     }
-    with io.open(target, "w", encoding="utf-8", newline="\n") as f:
-        f.write(json.dumps(seed, indent=2, ensure_ascii=False))
+}
 
-    # ---- 1. dry-run 不改盘
-    before = io.open(target, encoding="utf-8").read()
-    run_merge(tmp, "C:\\Py\\python.exe", target, dry=True)
-    after = io.open(target, encoding="utf-8").read()
-    check(before == after, "dry-run 不修改目标文件")
 
-    # ---- 2/3/4. 真实合并
-    proc = run_merge(tmp, "C:\\Py\\python.exe", target)
-    check(proc.returncode == 0, "合并退出码为 0", proc.stderr[:200])
-    try:
+class MergeTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="merge-")
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.template = self.root / "fixture.json"
+        self.template.write_text(json.dumps(TEMPLATE), encoding="utf-8")
+        self.target = self.root / "agent" / "mcp.json"
+        self.target.parent.mkdir()
+        self.env = os.environ.copy()
+        self.env.pop("SEEP_IDA_ROOT", None)
+        for key in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "TMPDIR"):
+            self.env[key] = str(self.root)
+
+    def run_merge(self, *options, failure=None):
+        cmd = [sys.executable, "-I", "-B", "-X", "utf8"]
+        if failure:
+            # 在独立进程中注入文件系统错误，仍经过真实的 CLI 参数解析和退出流程。
+            cmd.extend(["-c", """
+import runpy, sys
+from unittest.mock import patch
+operation = sys.argv.pop(1)
+sys.argv.pop(0)
+with patch(operation, side_effect=OSError('simulated failure')):
+    runpy.run_path(sys.argv[0], run_name='__main__')
+""", failure])
+        cmd.extend([str(MERGE), "--root", str(self.root), "--python", r"C:\Py\python.exe",
+                    "--template", str(self.template), "--target", str(self.target),
+                    "--json", *options])
+        return subprocess.run(cmd, env=self.env, cwd=self.root, capture_output=True,
+                              text=True, encoding="utf-8")
+
+    def success(self, *options):
+        proc = self.run_merge(*options)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
         result = json.loads(proc.stdout)
-    except ValueError:
-        check(False, "输出为合法 JSON", proc.stdout[:200])
-        return 1
+        self.assertEqual(set(result), {"target", "unchanged", "backup", "added",
+                                       "updated", "preserved", "keys"})
+        self.assertEqual(result["target"], str(self.target))
+        return result
 
-    merged = load(target)
-    servers = merged.get("mcpServers", {})
+    def seed(self, data):
+        self.target.write_bytes(json.dumps(data, ensure_ascii=False).encode())
 
-    check("x64dbg" in servers, "语义1: 用户自定义条目被保留",
-          str(sorted(servers)))
-    check(servers.get("playwright", {}).get("env", {}).get(
-              "PLAYWRIGHT_MCP_EXTENSION_TOKEN") == "user-real-token",
-          "语义2: playwright 已存在时保留用户 token",
-          str(servers.get("playwright")))
-    check(servers.get("seep", {}).get("command") == "C:/Py/python.exe",
-          "语义3: seep 被 upsert 为新解释器",
-          str(servers.get("seep", {}).get("command")))
-    check("ida" not in servers, "未给 --ida-root 时不注入坏的 ida 条目")
+    def read(self):
+        return json.loads(self.target.read_text(encoding="utf-8-sig"))
 
-    backup = result.get("backup")
-    check(bool(backup) and os.path.isfile(backup), "语义4: 写盘前生成备份",
-          str(backup))
+    def snapshot(self):
+        return {path: (path.read_bytes(), path.stat().st_mtime_ns) if path.is_file() else None
+                for path in self.root.rglob("*")}
 
-    # ---- 5. BOM 输入可读
-    bom_target = os.path.join(tmp, "agent2", "mcp.json")
-    os.makedirs(os.path.dirname(bom_target), exist_ok=True)
-    with io.open(bom_target, "w", encoding="utf-8-sig", newline="\n") as f:
-        f.write(json.dumps({"mcpServers": {"keepme": {"command": "x"}}},
-                           indent=2, ensure_ascii=False))
-    proc2 = run_merge(tmp, "C:\\Py\\python.exe", bom_target)
-    check(proc2.returncode == 0, "语义5: 带 BOM 的 mcp.json 可解析",
-          proc2.stderr[:200])
-    if proc2.returncode == 0:
-        check("keepme" in load(bom_target).get("mcpServers", {}),
-              "语义5b: BOM 文件里的用户条目未丢失")
+    def rejected(self, *options, code=1, message="[ERROR]", failure=None):
+        before = self.snapshot()
+        proc = self.run_merge(*options, failure=failure)
+        self.assertEqual(self.snapshot(), before, proc.stderr)
+        self.assertEqual(proc.returncode, code, proc.stderr)
+        self.assertIn(message, proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
 
-    # ---- 6. 幂等：再跑一次应报 unchanged
-    proc3 = run_merge(tmp, "C:\\Py\\python.exe", bom_target)
-    try:
-        r3 = json.loads(proc3.stdout)
-    except ValueError:
-        r3 = {}
-    check(r3.get("unchanged") is True, "幂等: 内容一致时不重复写盘",
-          str(r3.get("unchanged")))
+    def test_broken_json(self):
+        self.target.write_bytes(b'{ this is not json')
+        self.rejected()
 
-    # ---- 7. 损坏 JSON 未加 --force 时应拒绝
-    bad = os.path.join(tmp, "agent3", "mcp.json")
-    os.makedirs(os.path.dirname(bad), exist_ok=True)
-    with io.open(bad, "w", encoding="utf-8", newline="\n") as f:
-        f.write("{ this is not json")
-    proc4 = run_merge(tmp, "C:\\Py\\python.exe", bad)
-    check(proc4.returncode == 1, "损坏 JSON 默认拒绝写盘（不静默清空用户配置）",
-          "rc=%d" % proc4.returncode)
+    def test_single_element_root_array(self):
+        self.seed([{"mcpServers": {}}])
+        self.rejected()
 
-    print("")
-    if FAILS:
-        print("MERGE TESTS FAILED (%d)" % len(FAILS))
-        return 1
-    print("MERGE OK")
-    return 0
+    def test_servers_array(self):
+        self.seed({"mcpServers": [{"command": "fake"}]})
+        self.rejected()
+
+    def test_third_party_conflict(self):
+        self.seed({"mcpServers": {"js-reverse": {"command": "fake-other"}}})
+        self.rejected(message="js-reverse")
+
+    def test_first_install(self):
+        result = self.success()
+        self.assertIsNone(result["backup"])
+        self.assertFalse(result["unchanged"])
+        self.assertEqual(result["added"], ["js-reverse", "playwright", "seep"])
+        servers = self.read()["mcpServers"]
+        self.assertEqual(sorted(servers), result["added"])
+        self.assertEqual(result["keys"], sorted(servers))
+        self.assertEqual(servers["seep"]["command"], "C:/Py/python.exe")
+        self.assertEqual(servers["seep"]["args"], [self.root.as_posix() + "/fixture.py"])
+        self.assertNotIn("ida", servers)
+
+    def test_verified_update(self):
+        old = {"command": "fake-old", "args": ["fixture-v1"]}
+        previous = self.root / "previous.json"
+        previous.write_text(json.dumps({"mcpServers": {"seep": old}}), encoding="utf-8")
+        user = {"env": {"TEST": "mine"}, "cwd": "my-dir", "disabled": True,
+                "timeout": 9000, "custom": [3, {"extra": None}]}
+        self.seed({"mcpServers": {"seep": {**old, **user}}})
+        before = self.target.read_bytes()
+        result = self.success("--previous-template", str(previous))
+        self.assertEqual(result["updated"], ["seep"])
+        self.assertEqual(self.read()["mcpServers"]["seep"], {
+            **user, "command": "C:/Py/python.exe", "args": [self.root.as_posix() + "/fixture.py"]})
+        self.assertEqual(Path(result["backup"]).read_bytes(), before)
+        snapshot = self.snapshot()
+        self.assertTrue(self.success("--previous-template", str(previous))["unchanged"])
+        self.assertEqual(self.snapshot(), snapshot)
+
+    def test_omitted_args_survive_verified_update_and_retry(self):
+        old = {"command": "fake-old", "args": ["original"]}
+        previous = self.root / "previous.json"
+        previous.write_text(json.dumps({"mcpServers": {"seep": old}}), encoding="utf-8")
+        self.seed({"mcpServers": {"seep": old}})
+        self.template.write_text(json.dumps({"mcpServers": {"seep": {"command": "fake-new"}}}),
+                                 encoding="utf-8")
+        options = ("--previous-template", str(previous))
+        self.assertEqual(self.success(*options)["updated"], ["seep"])
+        self.assertEqual(self.read()["mcpServers"]["seep"], {**old, "command": "fake-new"})
+        snapshot = self.snapshot()
+        self.assertTrue(self.success(*options)["unchanged"])
+        self.assertEqual(self.snapshot(), snapshot)
+
+    def test_top_level_and_order(self):
+        data = {"other": {"array": [3, 1, "二", 1, None, True]}}
+        self.seed(data)
+        self.success()
+        merged = self.read()
+        self.assertIn("seep", merged.pop("mcpServers"))
+        self.assertEqual(merged, data)
+
+    def test_deep_data(self):
+        nested = "leaf"
+        for _ in range(24):
+            nested = {"keep": [nested]}
+        self.seed({"nested": nested})
+        self.success()
+        self.assertEqual(self.read()["nested"], nested)
+        self.assertIn("seep", self.read()["mcpServers"])
+
+    def test_bom_and_retry(self):
+        self.target.write_bytes(codecs.BOM_UTF8 + b'{"mcpServers":{"keepme":{"command":"x"}}}')
+        before = self.target.read_bytes()
+        first = self.success()
+        self.assertEqual(Path(first["backup"]).read_bytes(), before)
+        self.assertEqual(self.read()["mcpServers"]["keepme"], {"command": "x"})
+        self.assertIn("seep", self.read()["mcpServers"])
+        self.assertFalse(self.target.read_bytes().startswith(codecs.BOM_UTF8))
+        os.utime(self.target, (1000000000, 1000000000))
+        snapshot = self.snapshot()
+        retry = self.success()
+        self.assertTrue(retry["unchanged"])
+        self.assertIsNone(retry["backup"])
+        self.assertEqual(self.snapshot(), snapshot)
+
+    def test_user_owned_managed_name(self):
+        self.seed({"mcpServers": {"seep": {"command": "C:/Py/python.exe", "args": ["my-own"]}}})
+        self.rejected(message="seep")
+        self.rejected("--force", message="seep")
+
+    def test_user_entries_and_dry_run(self):
+        browser = {"command": "fake-local", "args": ["--extension"],
+                   "env": {"PLAYWRIGHT_MCP_EXTENSION_TOKEN": "user-real-token"}}
+        custom = {"command": "fake-custom"}
+        self.seed({"mcpServers": {"x64dbg": custom, "playwright": browser}})
+        before = self.snapshot()
+        preview = self.success("--dry-run")
+        self.assertEqual(preview["added"], ["js-reverse", "seep"])
+        self.assertIsNone(preview["backup"])
+        self.assertEqual(self.snapshot(), before)
+        result = self.success()
+        servers = self.read()["mcpServers"]
+        self.assertEqual(servers["x64dbg"], custom)
+        self.assertEqual(servers["playwright"], browser)
+        self.assertEqual(servers["seep"]["command"], "C:/Py/python.exe")
+        self.assertEqual(result["preserved"], ["playwright", "x64dbg"])
+        self.assertNotIn("ida", servers)
+        self.assertTrue(Path(result["backup"]).is_file())
+
+    def test_unrepresentable_data(self):
+        for raw in (b'', b'  ', b'{"x":"\xff"}', b'{"x":{"k":1,"k":2}}',
+                    b'{"x":NaN}', b'{"x":1e400}', b'{"x":0.1234567890123456789}',
+                    b'{"x":"\\ud800"}', b'{"mcpServers":null}',
+                    b'{"mcpServers":{"seep":null}}', b'{"mcpServers":{"other":[]}}',
+                    b'{"mcpServers":{"seep":{"command":"fake","args":null}}}'):
+            with self.subTest(raw=raw):
+                self.target.write_bytes(raw)
+                self.rejected()
+
+    def test_template_validation(self):
+        self.seed({"mine": 1})
+        for raw in (b'[]', b'{"mcpServers":null}', b'{"mcpServers":{"seep":{}}}',
+                    b'{"mcpServers":{"seep":{"command":"\xff"}}}'):
+            with self.subTest(raw=raw):
+                self.template.write_bytes(raw)
+                self.rejected(code=2)
+
+    def test_previous_must_match_both_fields(self):
+        previous = self.root / "previous.json"
+        old = {"command": "fake-old", "args": ["original"]}
+        previous.write_text(json.dumps({"mcpServers": {"seep": old}}), encoding="utf-8")
+        for changed in ({"command": "my-own"}, {"args": ["other"]}):
+            with self.subTest(changed=changed):
+                self.seed({"mcpServers": {"seep": {**old, **changed}}})
+                self.rejected("--previous-template", str(previous), message="seep")
+
+    def test_target_is_not_ownership_evidence(self):
+        self.seed({"mcpServers": {"seep": {"command": "my-own"}}})
+        self.rejected("--previous-template", str(self.target), code=2)
+
+    def test_shared_command_is_not_ownership_evidence(self):
+        self.template.write_text(json.dumps({"mcpServers": {"seep": {"command": "fake"}}}),
+                                 encoding="utf-8")
+        self.seed({"mcpServers": {"seep": {"command": "fake", "args": ["my-own"]}}})
+        self.rejected(message="seep")
+
+    def test_ida_requires_separate_evidence(self):
+        mine = {"command": "fake-private"}
+        self.seed({"mcpServers": {"ida": mine}})
+        self.success()
+        self.assertEqual(self.read()["mcpServers"]["ida"], mine)
+        self.rejected("--ida-root", str(self.root), message="ida")
+
+    def test_force_boundaries(self):
+        self.seed({"mcpServers": None})
+        self.rejected("--force")
+        self.target.write_bytes(b'{bad')
+        self.rejected("--force", "--no-backup")
+        snapshot = self.snapshot()
+        self.assertIsNone(self.success("--force", "--dry-run")["backup"])
+        self.assertEqual(self.snapshot(), snapshot)
+        self.assertEqual(self.target.read_bytes(), b'{bad')
+        result = self.success("--force")
+        self.assertEqual(Path(result["backup"]).read_bytes(), b'{bad')
+        self.assertIn("seep", self.read()["mcpServers"])
+
+    def test_io_failure(self):
+        self.seed({"mine": 1})
+        for operation in ("os.fsync", "shutil.copy2", "os.replace"):
+            with self.subTest(operation=operation):
+                self.rejected(code=2, message="simulated failure", failure=operation)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    unittest.main(verbosity=2)
