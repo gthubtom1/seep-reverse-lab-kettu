@@ -157,6 +157,30 @@ class UninstallCases:
         del expected["mcpServers"]["seep"]
         self.assertEqual(json.loads(config.read_bytes()), expected)
 
+    def test_config_round_trip_in_custom_directory(self):
+        self.env.update(SEEP_AGENT_DIR=self.seep.name, PI_CODING_AGENT_DIR=str(self.pi))
+        mcp = self.seep / "mcp.json"
+        settings = self.seep / "settings.json"
+        services = {"personal": {"command": "fixture"}}
+        package = {"source": "npm:user", "extensions": ["local.ts"]}
+        mcp.write_text(json.dumps({"mcpServers": {**services, "seep": {"args": ["seep_mcp_server.py"]}}}),
+                       encoding="utf-8")
+        settings.write_text(json.dumps({"packages": ["npm:pi-open-tui", package]}), encoding="utf-8")
+        before = self.agents()
+        preview = self.invoke(self.dry)
+        self.assertIn("npm:pi-open-tui", preview)
+        self.assertIn("-> seep", preview)
+        self.assertEqual(self.agents(), before)
+        self.invoke(self.yes)
+        self.assertEqual(json.loads(mcp.read_bytes()), {"mcpServers": services})
+        self.assertEqual(json.loads(settings.read_bytes()), {"packages": [package]})
+        backup, = self.seep.glob("backup-uninstall-*")
+        self.invoke(self.restore, str(backup))
+        for name in ("mcp.json", "settings.json"):
+            self.assertEqual((self.seep / name).read_bytes(), before[self.seep][Path(name)])
+        for other in (self.default, self.pi):
+            self.assertEqual(snapshot(other), before[other])
+
     def test_relative_pi(self):
         self.env.update(PI_CODING_AGENT_DIR=self.pi.name)
         self.round_trip(self.pi)

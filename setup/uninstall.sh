@@ -86,8 +86,13 @@ fi
 AGENT_DIR="$(safe_directory "$AGENT_DIR")" || { echo 'Agent 目录无效或指向根目录' >&2; exit 1; }
 SKILLS_DIR="$AGENT_DIR/skills"
 EXT_DIR="$AGENT_DIR/extensions"
-MCP_JSON="$AGENT_DIR/mcp.json"
-SET_JSON="$AGENT_DIR/settings.json"
+# Git Bash 对含括号的参数可能跳过路径转换。给本机 Python 和备份命令使用同一路径。
+CONFIG_DIR="$AGENT_DIR"
+case "$OSTYPE" in
+    msys*|cygwin*) CONFIG_DIR="$(cygpath -m -- "$AGENT_DIR")" || exit 1 ;;
+esac
+MCP_JSON="$CONFIG_DIR/mcp.json"
+SET_JSON="$CONFIG_DIR/settings.json"
 LAB_FLAG="$AGENT_DIR/lab-mode.flag"
 
 if [ -t 1 ]; then
@@ -401,7 +406,7 @@ import json, sys, io
 p, names = sys.argv[1], set(n for n in sys.argv[2].split(',') if n)
 try:
     d = json.loads(io.open(p, encoding='utf-8-sig').read())
-    d['packages'] = [x for x in d.get('packages', []) if x not in names]
+    d['packages'] = [x for x in d.get('packages', []) if not isinstance(x, str) or x not in names]
     io.open(p, 'w', encoding='utf-8', newline='\n').write(json.dumps(d, indent=2, ensure_ascii=False) + '\n')
     print('kept=%d' % len(d['packages']))
 except Exception as e:
