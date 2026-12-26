@@ -1,3 +1,5 @@
+> **这是作者的轻量 fork（本机维护版）。** 当前状态、是否已部署、重装命令、文档地图先看 [fork/STATUS.md](fork/STATUS.md)；本 fork 只改安装/维护层，引擎（提示词/技能/MCP 服务器）与上游逐字节一致。下面这条是上游原文，指向上游的安装说明。
+
 > **First time here? Read [INSTALL.md](INSTALL.md) first** — it spells out what to install for Pi Agent vs. DeepSeek Harness (they are two different frameworks).
 
 <p align="center">

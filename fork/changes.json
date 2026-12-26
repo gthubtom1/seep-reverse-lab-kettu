@@ -1711,6 +1711,29 @@
         "method": "first-add"
       },
       "remove_when": "项目归档，或改由 README 顶部的状态段承载时。"
+    },
+    {
+      "id": "FORK-README-BANNER",
+      "purpose": "在仓库 README 顶部加三行指针：说明这是 fork、当前状态看 fork/STATUS.md、引擎未改。避免新会话只读 README 时误以为这是上游原样或已部署。",
+      "owner": "fork 维护者",
+      "paths": [
+        "README.md"
+      ],
+      "upstream_dependencies": [
+        {
+          "path": "README.md",
+          "kind": "file",
+          "trigger": "上游改写 README 时保留本横幅并复核链接"
+        }
+      ],
+      "acceptance": [
+        "README.md 首屏可见 fork 指针与 fork/STATUS.md 链接。",
+        "引擎目录仍与上游逐字节一致（git diff 441e0f3 HEAD -- Tool/prompts Tool/skill Tool/mcp/seep_mcp_server.py 为空）。"
+      ],
+      "introduction": {
+        "method": "first-change"
+      },
+      "remove_when": "本 fork 停止维护并回归上游时。"
     }
   ]
 }
