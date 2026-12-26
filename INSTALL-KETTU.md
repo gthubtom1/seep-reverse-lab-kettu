@@ -26,6 +26,12 @@
 
 不需要联网的说明只对仓库内已有归档成立：`Tool/mcp/Tool/safe/*` 下的 `node_modules.zip`、`venv.zip` 与各 jar 已随仓库提交，安装器校验后直接解压并就地构建。
 
+### 从旧部署升级：同名文件不会被自动接管
+
+安装器按“收据”认定归属。对已存在、但没有收据的同名文件，它只做两件事：**内容与本次安装源逐字节相同则跳过（不登记）**，不同则**停止安装并保留现场**。后果是：如果机器上本来就装过这套东西（旧版、半旧版、或手工拷过），这次安装会“成功”，但收据条目为 0 —— 之后 `setup/uninstall.ps1` 预览不到任何可删项，且下一次仓库内容变化时会被判成 `unmanaged file conflict` 而装不动。
+
+处理方式（本机已按此处理过一次）：先把这几个受管路径移走或删除（建议先整体备份）：`AGENTS.md`、`seep-system.md`、`extensions/`、`seep-inventory/`，然后重跑第 2 步。装完后 `<agent>\.seep-install-receipt.json` 应包含 19 条条目，`uninstall.ps1 -DryRun` 应能精确列出这 19 项。
+
 ## 新电脑安装与交接（#05、#07）
 
 1. **准备安装**。`-AgentDir` 和 `-SharedSkillsDir` 分别默认指向 `%USERPROFILE%\.pi\agent` 和 `%USERPROFILE%\.agents\skills`。Pi 根目录依次采用显式 `-AgentDir`、`SEEP_AGENT_DIR`、`PI_CODING_AGENT_DIR`、默认目录。相对路径按启动目录解析，避免将 Pi、共享和状态根互相嵌套。脚本先检查现有的 Pi 配置。遇到损坏的 JSON、重复键、结构异常或同名服务的启动命令和参数有冲突时会停止。请核对报错文件与备份后再重试。确认版本和参数后，在仓库根运行以下命令。
