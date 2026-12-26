@@ -12,7 +12,7 @@
 #
 # 安全承诺：
 #   · 用户自有数据 (models.json / auth.json / 自定义 MCP 条目 / lab-mode.flag) 永不被覆盖
-#   · 覆盖前自动备份到 ~/.pi/agent/backup-<时间戳>/
+#   · 覆盖前自动备份到所选 Pi Agent 目录的 backup-<时间戳>/
 #
 # 用法：
 #   ./setup/update.sh
@@ -26,7 +26,12 @@ set -o pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 TOOL_DIR="$ROOT/Tool"
-AGENT_DIR="${SEEP_AGENT_DIR:-$HOME/.pi/agent}"
+AGENT_DIR="${SEEP_AGENT_DIR:-${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}}"
+# 拉取代码时可能切换工作目录，先固定相对路径（兼容 Git Bash 盘符）。
+case "$AGENT_DIR" in
+    /*|[A-Za-z]:[/\\]*|\\\\*) ;;
+    *) AGENT_DIR="$PWD/$AGENT_DIR" ;;
+esac
 VERSION_FILE="$ROOT/VERSION"
 CHANGELOG_FILE="$ROOT/CHANGELOG.md"
 MCP_JSON="$AGENT_DIR/mcp.json"
@@ -66,6 +71,10 @@ ok()    { echo -e "    ${GREEN}[OK]${RESET} $1"; }
 warn()  { echo -e "    ${YELLOW}[!!]${RESET} $1"; WARNINGS+=("$1"); }
 info()  { echo -e "    ${GRAY}[..]${RESET} $1"; }
 fail()  { echo -e "    ${RED}[FAIL]${RESET} $1"; }
+
+run_agent_script() {
+    SEEP_AGENT_DIR="$AGENT_DIR" PI_CODING_AGENT_DIR="$AGENT_DIR" bash "$@"
+}
 
 record_failure() {
     local code="$2"
@@ -192,7 +201,7 @@ if [ "$CAP_ONLY" = 1 ]; then
         fail "缺少 setup/install-capabilities.sh"; exit 1
     fi
     step "补齐外部能力包"
-    bash "$SCRIPT_DIR/install-capabilities.sh" --only all
+    run_agent_script "$SCRIPT_DIR/install-capabilities.sh" --only all
     CAP_RC=$?
     [ "$CAP_RC" -eq 0 ] || exit "$CAP_RC"
     echo ""
@@ -277,7 +286,7 @@ step "3/6  执行幂等增量同步（自动备份 + 保护自定义配置）"
 INSTALL_ARGS=()
 [ "$WITH_TOOLS" = 1 ] && INSTALL_ARGS+=("--with-tools")
 [ "$SKIP_CAPABILITIES" = 1 ] && INSTALL_ARGS+=("--skip-capabilities")
-if bash "$SCRIPT_DIR/install.sh" "${INSTALL_ARGS[@]}"; then
+if run_agent_script "$SCRIPT_DIR/install.sh" "${INSTALL_ARGS[@]}"; then
     ok "增量同步完成"
 else
     record_failure "install.sh" "$?"
@@ -313,7 +322,7 @@ fi
 # ------------------------------------------------------------------ 5. 自检
 if [ "$SKIP_VERIFY" = 0 ]; then
     step "5/6  官方基准自检"
-    if bash "$SCRIPT_DIR/verify.sh"; then
+    if run_agent_script "$SCRIPT_DIR/verify.sh"; then
         ok "自检全部通过"
     else
         record_failure "verify.sh" "$?"
