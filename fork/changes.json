@@ -1669,6 +1669,30 @@
         "method": "first-add"
       },
       "remove_when": "项目归档或迁移到新的交付记录体系时。"
+    },
+    {
+      "id": "KETTU-ROLE-SYNC",
+      "purpose": "R5 落地：把仓库内的 Bot 角色写入 Kettu 的 ROLE.md。原先角色文件只存在于仓库，安装器不写 bots 目录，导致改角色不生效。脚本按标记块替换、整份替换前备份，可反复运行。",
+      "owner": "fork 维护者",
+      "paths": [
+        "setup/kettu-bot/sync-role.ps1"
+      ],
+      "upstream_dependencies": [
+        {
+          "path": "setup/kettu-bot/bot-role.md",
+          "kind": "file",
+          "trigger": "角色正文变化时同步"
+        }
+      ],
+      "acceptance": [
+        "powershell -NoProfile -ExecutionPolicy Bypass -File ./setup/kettu-bot/sync-role.ps1 -DryRun 只报告目标路径，不写文件。",
+        "实写后 ROLE.md 只含一份标记块；重复运行输出“已是当前版本，未重写”。",
+        "目标 Bot 由 bot.json 的 handle 匹配，找不到时终止且不写任何文件；替换前生成 ROLE.md.bak-<时间> 备份。"
+      ],
+      "introduction": {
+        "method": "first-add"
+      },
+      "remove_when": "Kettu 自身提供角色同步接口，或角色改为安装器内的受管文件时。"
     }
   ]
 }
