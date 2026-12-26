@@ -5,6 +5,7 @@
   "upstreams": {
     "apk-reverse": {
       "name": "apk-reverse",
+      "ci_enabled": true,
       "description": "移动端 G1-G4 硬性门禁、DEX 微创修补与离线单测套件",
       "repo": "https://github.com/Jvust2/apk-reverse-Jvust.git",
       "branch": "main",
@@ -28,6 +29,7 @@
     },
     "open-tgtylab": {
       "name": "open-tgtylab",
+      "ci_enabled": true,
       "description": "攻防实验室架构、Zero-Waste Recon 信号路由与 G-Auth 协议",
       "repo": "https://github.com/GeniusHu-tgty/Open-tgtylab.git",
       "branch": "main",
@@ -52,6 +54,7 @@
     },
     "open-reverselab": {
       "name": "open-reverselab",
+      "ci_enabled": true,
       "description": "289+ 篇实战笔记知识库、boards 拓扑与桌面端架构参考",
       "repo": "https://github.com/LING71671/open-reverselab.git",
       "branch": "main",
@@ -76,6 +79,7 @@
     },
     "exe-reverse": {
       "name": "exe-reverse",
+      "ci_enabled": false,
       "description": "Windows PE 深水区：PE 结构/等长补丁/AOB 签名/壳与虚拟化/.NET/IL2CPP/驱动/硬件追踪 + 16 个零依赖可执行引擎",
       "repo": "https://codeberg.org/dabao1955/exe-reverse.git",
       "branch": "main",

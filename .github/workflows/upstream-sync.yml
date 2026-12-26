@@ -7,15 +7,10 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: '选择要同步的上游仓库 (apk-reverse / open-tgtylab / open-reverselab / all)'
+        description: '已启用 CI 的规则名称，或 all'
         required: true
         default: 'all'
-        type: choice
-        options:
-          - all
-          - apk-reverse
-          - open-tgtylab
-          - open-reverselab
+        type: string
 
 permissions:
   contents: write
@@ -43,76 +38,61 @@ jobs:
       - name: Run Boundary Unit Tests
         run: |
           python setup/test_sync_upstream.py
+          python -B setup/test_upstream_scope.py
 
       - name: Process Upstream Targets
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          INPUT_TARGET: ${{ inputs.target }}
+          INPUT_TARGET: ${{ github.event_name == 'schedule' && 'all' || inputs.target }}
         run: |
-          CHOSEN_TARGET="${INPUT_TARGET:-all}"
-          TARGETS=("apk-reverse" "open-tgtylab" "open-reverselab")
-          if [ "$CHOSEN_TARGET" != "all" ]; then
-            TARGETS=("$CHOSEN_TARGET")
-          fi
+          set -euo pipefail
+          scope() {
+            python -B setup/check_upstream_scope.py -- "$@"
+          }
+          SELECTED=$(scope targets "$INPUT_TARGET")
+          mapfile -t TARGETS <<< "$SELECTED"
+          BASE_COMMIT=$(git rev-parse --verify HEAD)
 
           for TARGET in "${TARGETS[@]}"; do
-            echo "========================================================"
-            echo "正在巡检上游: $TARGET"
-            echo "========================================================"
+            scope clean "$TARGET"
+            CHECK_EXIT=0
+            CHECK_OUTPUT=$(python setup/sync-upstream.py --target "$TARGET" --check-only) || CHECK_EXIT=$?
+            printf '%s\n' "$CHECK_OUTPUT"
+            scope clean "$TARGET"
+            case "$CHECK_EXIT" in
+              0) echo "[$TARGET] 已是最新版本，无需同步。"; continue ;;
+              2)
+                # 旧版检查器在查询失败时也可能返回 2，必须同时有更新结论和远端 SHA。
+                REVISION=$(scope update "$TARGET" <<< "$CHECK_OUTPUT")
+                ;;
+              *) echo "::error::[$TARGET] 检查失败，退出码 $CHECK_EXIT"; exit 1 ;;
+            esac
 
-            # 1. 检查是否有更新
-            set +e
-            python setup/sync-upstream.py --target "$TARGET" --check-only
-            CHECK_EXIT=$?
-            set -e
-
-            if [ $CHECK_EXIT -eq 0 ]; then
-              echo "[$TARGET] 已是最新版本，无需同步。"
-              continue
-            fi
-
-            echo "[$TARGET] 检测到上游新提交，开始隔离拉取..."
             BRANCH_NAME="sync/upstream-${TARGET}-$(date +%Y%m%d)"
-
-            # 切出独立隔离分支
-            git checkout -b "$BRANCH_NAME"
-
-            # 执行定点拉取
+            git checkout -b "$BRANCH_NAME" "$BASE_COMMIT"
             python setup/sync-upstream.py --target "$TARGET"
 
-            # 2. 严格校验文件改动范围（防外溢断言）
-            echo "正在对 git 状态执行防外溢断言..."
-            CHANGED_FILES=$(git status --porcelain | awk '{print $2}')
-            BOUNDARY="Tool/upstream/${TARGET}/"
-
-            for FILE in $CHANGED_FILES; do
-              if [[ "$FILE" != "$BOUNDARY"* && "$FILE" != "setup/.upstream-shas.json" ]]; then
-                echo "::error::[FATAL] 检测到文件改动外溢出目标目录: $FILE (期望前缀: $BOUNDARY)"
-                exit 1
-              fi
-            done
-            echo "防外溢断言通过: 所有改动均严格局限在 $BOUNDARY 内！"
-
-            # 3. 运行格式规范化
-            python setup/clean-format.py
-
-            # 4. 提交并推送
-            git add .
-            if git diff --staged --quiet; then
-              echo "无实际文件内容变动，跳过提交。"
-              git checkout main
-              git branch -D "$BRANCH_NAME"
-              continue
-            fi
+            scope stage "$TARGET"
+            INDEX_STATE=$(scope staged "$TARGET")
+            case "$INDEX_STATE" in
+              empty)
+                echo "无实际文件内容变动，跳过提交。"
+                git checkout --detach "$BASE_COMMIT"
+                continue
+                ;;
+              ready) scope verify-cache "$TARGET" <<< "$REVISION" ;;
+              *) echo "::error::无法确认暂存状态"; exit 1 ;;
+            esac
 
             COMMIT_MSG="chore(upstream): sync ${TARGET} to latest upstream (sandboxed)"
             git commit -m "$COMMIT_MSG"
-            git push origin "$BRANCH_NAME" --force
+            git push origin "$BRANCH_NAME"
 
-            # 5. 生成 PR 说明正文并创建独立 PR
+            # 生成 PR 说明正文并创建独立 PR
             python setup/sync-upstream.py --make-pr-body /tmp/pr_body.md --target "$TARGET"
 
-            EXISTING_PR=$(gh pr list --head "$BRANCH_NAME" --json number --jq '.[0].number' 2>/dev/null || true)
+            EXISTING_PR=$(gh pr list --head "$BRANCH_NAME" --json number --jq '.[0].number')
             if [ -n "$EXISTING_PR" ]; then
               echo "已存在针对分支 $BRANCH_NAME 的 PR (#$EXISTING_PR)，更新正文..."
               gh pr edit "$EXISTING_PR" --body-file /tmp/pr_body.md
@@ -125,5 +105,5 @@ jobs:
               echo "成功创建针对 $TARGET 的隔离同步 PR！"
             fi
 
-            git checkout main
+            git checkout --detach "$BASE_COMMIT"
           done
