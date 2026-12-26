@@ -87,6 +87,9 @@ catch { Write-Host $_.Exception.Message; exit 1 }
 """
 
 
+STUB_PACKAGE = b'{"name":"stub","version":"1.0.0"}'
+
+
 class Preflight:
     def setUp(self):
         temp = tempfile.TemporaryDirectory(dir=ROOT, prefix="py check ")
@@ -109,11 +112,11 @@ class Preflight:
             folder = safe / module
             folder.mkdir(parents=True, exist_ok=True)
             with ZipFile(folder / "node_modules.zip", "w") as archive:
-                archive.writestr("node_modules/stub/package.json", "{}")
+                archive.writestr("node_modules/stub/package.json", STUB_PACKAGE)
                 archive.writestr("node_modules/stub/file.txt", "fixture")
         js = safe / "js-reverse-mcp"
         (js / "node_modules/stub").mkdir(parents=True)
-        (js / "node_modules/stub/package.json").write_bytes(b"{}")
+        (js / "node_modules/stub/package.json").write_bytes(STUB_PACKAGE)
         (js / "build/src/index.js").write_bytes(b"fixture")
         (safe / "ida-pro-mcp").mkdir()
         with ZipFile(safe / "ida-pro-mcp/venv.zip", "w") as archive:
@@ -356,9 +359,16 @@ class Preflight:
             self.assertEqual(pi["seep"]["command"], str(self.selected))
             self.assertEqual(json.loads(configs["seep"])["mcpServers"]["seep"], pi["seep"])
         notes = next(self.state.glob("*.md")).read_text(encoding="utf-8-sig")
+        self.assertTrue(summary['config_generated'])
+        self.assertEqual(summary['pi_merge'], 'merged_or_preserved')
+        self.assertEqual(summary['host_registration'], 'not_checked')
+        self.assertEqual(summary['host_callable'], 'not_tested')
+        self.assertEqual('SkipDeps' in summary['skipped_reasons'], skip_deps)
+        self.assertIn(summary['recovery'], notes)
+        self.assertNotIn('merge upstream/main', notes)
         self.assertIn("、".join(services), notes)
         self.assertNotIn("四项", notes)
-        self.assertEqual("降级" in notes, skip_deps)
+        self.assertEqual("降级：" in notes, skip_deps)
         self.assertEqual("跳过共享技能" in notes, skip_skills)
 
     def test_skip_deps(self):

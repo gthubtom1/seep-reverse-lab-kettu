@@ -14,7 +14,7 @@ python -B fork/check.py --local $F
 $LASTEXITCODE
 ~~~
 
-第六轮对照 B 的本地清单为 36 个新增、21 个修改，合计 57 个路径、37 个 ID。干净提交仅做本地清点时预期退出 10。合并前手工指定本地已有的原作者提交 U，核实来源，保存 U 和报告。示例用 JSON 输出，去掉 `--json` 即为文本。
+V10 本地候选对照 B 为 41 个新增、27 个修改，合计 68 个路径、43 个 ID。干净提交仅做本地清点时预期退出 10。合并前手工指定本地已有的原作者提交 U，核实来源，保存 U 和报告。示例用 JSON 输出，去掉 `--json` 即为文本。
 
 ~~~powershell
 $U = Read-Host '输入已核实的原作者完整提交哈希'
@@ -30,7 +30,24 @@ python -B fork/check.py --local $F --upstream $U --result $R
 $LASTEXITCODE
 ~~~
 
-## 读报告
+## 本地候选验收
+
+本次证据见 [V10 本地交接记录](history/V10-local.md)。通用更新入口默认只读，`-Check` / `--check` 不拉取也不重装；只有显式 `-ReinstallLocal` / `--reinstall-local`（兼容 `-NoPull` / `--no-pull`）才按当前目录重装。旧说明中的无参数自动更新流程不适用于本候选版。原作者比对、第三方镜像和本地重装分开处理。
+
+在干净提交根目录运行：
+
+~~~powershell
+python -IB fork/accept.py --source-only
+python -IB fork/accept.py --plan --since $F
+python -IB fork/accept.py --since $F
+python -IB fork/accept.py
+~~~
+
+`--source-only` 检查受跟踪的必需路径、Python 语法和说明一致性，不依赖已安装副本。`--plan` 只列将运行的组。`--since` 需要本地祖先完整哈希，按提交差异选择基础检查和相关测试；未知改动扩大范围。无参数运行全部列入的离线组。输出为 JSON，按环境分别保存到工作树外。Git Bash 结果不能替代原生 Linux。
+
+`accept.py` 退出 1 表示测试失败、超时、跳过或检查期间状态变化；2 表示源码缺项、初始工作树不干净、需要人工复核或参数错误；0 仅表示所选本地检查通过。`host`、`deployment` 单独记录，当前均为 `not_tested`。缺少默认模板时，即使离线组全部通过，仍返回 2。
+
+## 读 fork/check.py 报告
 
 | 退出码 | 含义 |
 | --- | --- |
@@ -49,4 +66,4 @@ $LASTEXITCODE
 
 沿用稳定 ID，补全目的、负责人、精确路径、上游依赖和触发条件、验收步骤及移除条件。file 精确匹配，tree 按目录边界匹配。无直接依赖写空数组。新增用 first-add，修改或删除 B 中已有路径用 first-change。按路径查 B..F 引入历史，已知哈希可用 expected_commit 锁定。同批自登记从首个新增提交解析，避免循环引用。提交后重新清点。
 
-后续批次建议先核对安装说明与脚本，再做隔离验收及首次上游比对。持续以 B 比较会包含历次已集成的上游变化，交接时需对照上次通过版复核。
+持续以 B 比较会包含历次已集成的上游变化，交接时需对照上次通过版复核。

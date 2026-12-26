@@ -461,7 +461,22 @@ try {
     Prepare-PiLayer
     $addMcpPath = Write-KettuMcpConfigs $services
 
+    # These fields describe the protected file batch only. Never infer host status from it.
+    $skipped = @()
+    if ($SkipDeps) { $skipped += 'SkipDeps' }
+    if ($SkipSkills) { $skipped += 'SkipSkills' }
+    if ($SkipIda) { $skipped += 'SkipIda' }
+    if ($SkipInventory) { $skipped += 'SkipInventory' }
+    if (-not $script:KettuMcpReady) { $skipped += 'python_dependency_unavailable' }
+    if (-not $nodeCmd) { $skipped += 'node_unavailable' }
+    if (-not $mcpNames.Count) { $skipped += 'no_services_selected' }
     $summary = [ordered]@{
+        config_generated = [bool]$mcpNames.Count
+        pi_merge = if ($mcpNames.Count) { 'merged_or_preserved' } else { 'skipped' }
+        host_registration = 'not_checked'
+        host_callable = 'not_tested'
+        skipped_reasons = $skipped
+        recovery = '按安装收据预览卸载；按同批备份逐根恢复，见 INSTALL-KETTU.md 第 6 至 8 节。'
         route = 'kettu-bot-upstream-minimal'
         repo_root = $Repo
         agent_dir = $AgentDir
@@ -483,35 +498,23 @@ try {
     [IO.File]::WriteAllText((Join-Path $stateStage 'install-summary.json'), (ConvertTo-Json -InputObject $summary -Depth 10), (New-Object Text.UTF8Encoding $false))
 
     $pythonStatus = if ($script:KettuMcpReady) { 'Python 可导入 mcp' } else { '降级：缺少 mcp，已按 -SkipDeps 跳过 seep 服务配置' }
-    $serviceStatus = if ($mcpNames.Count) {
-        "本次配置的服务：$($mcpNames -join '、')。已合并到 $AgentDir\mcp.json，Kettu 库里的同名服务建议保持关闭，避免重复加载。"
+    $serviceStatus = if ($summary.config_generated) {
+        "已生成配置：$($summary.mcp_services -join '、')；Pi 已合并或保留原项。"
     } else {
         '本次没有可登记的服务，跳过 MCP 登记。'
     }
-
-    $registration = if ($mcpNames.Count) {
-        @"
-读取 ``$addMcpPath``：键是服务名，值是可传给 Kettu 官方 ``add_mcp_server`` 的 config 字符串。
-   先调用 ``mcp__kettu__list_mcp_servers`` 查看已有服务，再逐项调用：
-   ``mcp__kettu__add_mcp_server({name: "<服务名>", config: "<config 字符串>"})``。
-   $serviceStatus
-"@
-    } else { $serviceStatus }
-
+    $skips = if ($summary.skipped_reasons.Count) { $summary.skipped_reasons -join '、' } else { '无显式跳过项' }
     $nextSteps = @"
-# Kettu 登记清单（上游最小路线）
+# 安装记录与恢复
 
-已部署 Pi 提示词与扩展。$skillsStatus。$pythonStatus。
+$skillsStatus。$pythonStatus。
 
-1. $registration
-
-2. Bot 创建/角色（ROLE）另行确认；创建后新建 Bot 会话验收：
-   - 发送以 ``lab:`` 开头的消息，确认 SEEP 纪律被注入并按流程工作；
-   - 不带 ``lab:`` 的普通消息不应自动进入 SEEP；
-   - 按本次配置的服务和共享技能部署情况核对可用项。
-
-3. 以后更新：在仓库根 ``git fetch upstream && git merge upstream/main``，再重跑：
-   ``powershell -ExecutionPolicy Bypass -File setup\kettu-bot\install-kettu-bot.ps1``
+- 配置：$serviceStatus
+- 跳过或降级原因：$skips
+- 宿主登记：未核对（$($summary.host_registration)）；实际调用：未测试（$($summary.host_callable)）。
+- 本地收据：$($summary.agent_receipt)
+- 恢复：$($summary.recovery)
+- 维护：本地重装与原作者更新是独立操作。先按 fork/README.md 核对固定提交和影响范围，不自动合并浮动分支。
 "@
     $nextPath = Join-Path $StateDir 'kettu-next-steps.md'
     [IO.File]::WriteAllText((Join-Path $stateStage 'kettu-next-steps.md'), $nextSteps, (New-Object Text.UTF8Encoding $false))

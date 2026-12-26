@@ -4,6 +4,12 @@
 Seep Reverse Lab — 上游定点隔离同步与防外溢机制单元测试
 """
 
+import contextlib
+import io
+import json
+import tempfile
+from pathlib import Path
+from unittest import mock
 import os
 import sys
 import unittest
@@ -77,6 +83,124 @@ class TestSyncUpstreamBoundary(unittest.TestCase):
             self.assertIn("allowed_boundary", conf)
             self.assertEqual(conf["target_dir"], conf["allowed_boundary"],
                              f"Target dir and boundary should match for sandboxing in {key}")
+
+
+class TestReceipt(unittest.TestCase):
+    """Only synthetic data. Replace both remote queries and the repository copy."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.key = 'demo'
+        self.dest = self.root / 'Tool/upstream/demo'
+        self.rule = dict(repo='fixture', branch='main', target_dir='Tool/upstream/demo',
+                         allowed_boundary='Tool/upstream/demo', preserve_local=['personal.txt'])
+        self.remote = self.actual = 'a' * 40
+        self.source = {'中文 name.txt': b'one'}
+        self.cache = {'other': 'previous'}
+        self.call = sync_upstream_mod.sync_single_upstream
+        self.enterContext(mock.patch.object(sync_upstream_mod, 'get_remote_head_sha',
+                                            side_effect=lambda *_: self.remote))
+        self.enterContext(mock.patch.object(sync_upstream_mod.subprocess, 'check_output',
+                                            side_effect=lambda *a, **kw: self.actual))
+        self.clone = self.enterContext(mock.patch.object(sync_upstream_mod.subprocess, 'run',
+                                                         side_effect=self.fake_copy))
+        self.enterContext(mock.patch.object(sync_upstream_mod, 'detect_proxy', return_value=None))
+        self.enterContext(mock.patch.object(sync_upstream_mod, 'get_root_dir', return_value=str(self.root)))
+        self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+
+    def fake_copy(self, cmd, **kwargs):
+        self.assertIn('clone', cmd)
+        for path, data in self.source.items():
+            (Path(cmd[-1]) / path).write_bytes(data)
+        return mock.Mock(returncode=0)
+
+    def status(self, **options):
+        return self.call(self.key, self.rule, str(self.root), sha_cache=self.cache, **options)[1]
+
+    def test_unavailable_unverified_and_dry_run(self):
+        self.remote = None
+        self.assertEqual(self.status(check_only=True), 'UNKNOWN')
+        self.remote = self.actual
+        self.cache[self.key] = self.remote
+        self.assertEqual(self.status(check_only=True), 'UNVERIFIED_LEGACY')
+        self.clone.assert_not_called()
+        self.assertEqual(self.status(dry_run=True), 'PREVIEW')
+        self.assertFalse(self.dest.exists())
+        self.assertEqual(self.cache[self.key], self.remote)
+
+    def test_files_rule_drift_and_preserved_user_edits(self):
+        self.dest.mkdir(parents=True)
+        personal = self.dest / 'personal.txt'
+        personal.write_bytes(b'private')
+        self.source[personal.name] = b'new'
+        self.assertEqual(self.status(), 'SYNC_SUCCESS')
+        self.assertEqual(personal.read_bytes(), b'private')
+        self.assertEqual(self.status(check_only=True), 'UP_TO_DATE')
+        self.rule['branch'] = 'other'
+        self.assertEqual(self.status(), 'REVIEW_RULES')
+        self.rule['branch'] = 'main'
+        (self.dest / '中文 name.txt').write_bytes(b'my change')
+        self.assertEqual(self.status(check_only=True), 'REVIEW_LOCAL_CHANGES')
+        self.assertEqual(self.status(), 'REVIEW_LOCAL_CHANGES')
+        self.assertEqual(self.clone.call_count, 1)
+
+    def test_branch_moves_before_copy_and_rename_retry(self):
+        self.status()
+        self.remote = 'b' * 40
+        self.source = {'new.txt': b'one'}
+        before = self.cache[self.key]
+        self.assertEqual(self.status(), 'SOURCE_CHANGED')
+        self.assertEqual(before, self.cache[self.key])
+        self.assertFalse((self.dest / 'new.txt').exists())
+        self.actual = self.remote
+        self.assertEqual(self.status(), 'SYNC_SUCCESS')
+        receipt = self.cache[self.key]
+        self.assertEqual(receipt['commit'], self.actual)
+        self.assertEqual(receipt['added'], ['new.txt'])
+        self.assertEqual(receipt['retired_kept'], ['中文 name.txt'])
+        self.assertEqual((self.dest / '中文 name.txt').read_bytes(), b'one')
+        self.assertEqual(self.cache['other'], 'previous')
+
+    def test_unowned_and_duplicate_cache_do_not_get_replaced(self):
+        self.dest.mkdir(parents=True)
+        path = self.dest / '中文 name.txt'
+        path.write_bytes(b'mine')
+        self.assertEqual(self.status(), 'UNOWNED_CONFLICT')
+        self.assertEqual(path.read_bytes(), b'mine')
+        self.assertNotIn(self.key, self.cache)
+        cache = self.root / 'receipt.json'
+        cache.write_text('{"duplicate":1,"duplicate":2}', encoding='utf8')
+        with self.assertRaises(ValueError):
+            sync_upstream_mod.load_sha_cache(cache)
+
+    def test_cli_status_and_no_cache_write_on_failure(self):
+        setup = self.root / 'setup'
+        setup.mkdir()
+        path = setup / '.upstream-shas.json'
+        path.write_bytes(b'{"other":"old"}')
+        rules = {'upstreams': {self.key: self.rule}}
+        (setup / 'upstream-rules.json').write_text(json.dumps(rules), encoding='utf8')
+        def invoke(*args):
+            try:
+                with mock.patch.object(sys, 'argv', ['check', *args]):
+                    sync_upstream_mod.main()
+            except SystemExit as exc:
+                return exc.code
+            return 0
+        self.remote = None
+        self.assertEqual(invoke('--check-only'), 3)
+        self.remote = self.actual
+        self.assertEqual(invoke('--check-only'), 2)
+        self.clone.side_effect = None
+        self.clone.return_value = mock.Mock(returncode=1, stderr='fixture failure')
+        self.assertEqual(invoke(), 1)
+        self.assertEqual(path.read_bytes(), b'{"other":"old"}')
+        self.clone.side_effect = self.fake_copy
+        self.assertEqual(invoke(), 0)
+        self.assertEqual(invoke('--check-only'), 0)
+        self.assertEqual(json.loads(path.read_bytes())['other'], 'old')
 
 
 if __name__ == "__main__":

@@ -44,7 +44,7 @@ class NodeOnly(unittest.TestCase):
         for folder in self.folders:
             folder.mkdir(parents=True)
             with ZipFile(folder / 'node_modules.zip', 'w') as archive:
-                archive.writestr('node_modules/stub/package.json', '{}')
+                archive.writestr('node_modules/stub/package.json', fixture.STUB_PACKAGE)
                 archive.writestr('node_modules/stub/data', 'fixture')
 
     def run_helper(self, *args):
@@ -60,6 +60,25 @@ class NodeOnly(unittest.TestCase):
         self.assertFalse((self.safe / 'ida-pro-mcp').exists())
         for folder in self.folders:
             self.assertEqual((folder / 'node_modules/stub/data').read_bytes(), b'fixture')
+
+    def test_reject_bad_metadata_before_publishing_any_files(self):
+        for raw in ('not json', '{}', '[]', '{"name":"stub","version":"latest"}',
+                    '{"name":"stub","version":"1.0.0","version":"1.0.1"}'):
+            with self.subTest(raw=raw):
+                with ZipFile(self.folders[1] / 'node_modules.zip', 'w') as archive:
+                    archive.writestr('stub/package.json', raw)
+                self.assertNotEqual(self.run_helper('--node-only').returncode, 0)
+                self.assertFalse((self.folders[0] / 'node_modules').exists())
+
+    def test_lock_mismatch_missing_dependency_and_optional(self):
+        for entry in ('"stub":{"version":"2.0.0"}', '"absent":{"version":"1.0.0"}'):
+            lock = self.folders[1] / 'package-lock.json'
+            lock.write_text('{"dependencies":{' + entry + '}}', encoding='utf8')
+            self.assertNotEqual(self.run_helper('--node-only').returncode, 0)
+            self.assertFalse((self.folders[0] / 'node_modules').exists())
+        lock.write_text('{"packages":{"node_modules/stub":{"version":"1.0.0"},'
+                        '"node_modules/extra":{"version":"2.0.0","optional":true}}}', encoding='utf8')
+        self.assertEqual(self.run_helper('--node-only').returncode, 0)
 
     def test_missing_archive_even_with_existing_directory(self):
         first, second = self.folders
@@ -130,7 +149,7 @@ class Integrity:
 
     def test_flat_and_scoped(self):
         with ZipFile(self.zip, 'w') as archive:
-            archive.writestr(r'@scope\stub\package.json', '{}')
+            archive.writestr(r'@scope\stub\package.json', '{"name":"@scope/stub","version":"1.0.0"}')
         with ZipFile(self.venv / 'venv.zip', 'w') as archive:
             archive.writestr('pyvenv.cfg', 'fixture')
             archive.writestr('Scripts/python.exe', 'fixture')
@@ -176,7 +195,7 @@ class Integrity:
                        'node_modules/Stub/PACKAGE.JSON', 'sibling/file', link]:
             with self.subTest(member=member):
                 with ZipFile(self.zip, 'w') as archive:
-                    archive.writestr('node_modules/stub/package.json', '{}')
+                    archive.writestr('node_modules/stub/package.json', fixture.STUB_PACKAGE)
                     archive.writestr(member, 'bad')
                 self.extract(False)
                 self.assertFalse((self.pw / 'escape').exists())

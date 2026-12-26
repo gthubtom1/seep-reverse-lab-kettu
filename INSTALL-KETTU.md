@@ -6,6 +6,8 @@
 
 按 `installed_at` 和 `state_root` 核实批次，用 `repo_root`、`agent_dir`、`shared_skills_dir` 定位仓库、Pi 和共享技能，用 `python`、`node` 核对运行环境。`mcp_add_file`、`shared_skills_manifest` 分别指向登记配置和技能清单（如有）。
 
+本版摘要的 `config_generated` 表示生成了非空配置，`pi_merge` 表示已合并或保留原值，或本次跳过。`skipped_reasons` 记录跳过原因。`host_registration=not_checked` 和 `host_callable=not_tested` 分别表示宿主登记未核对、实际调用未测试。不能据写入结果推断宿主可用。
+
 从 `5f66077` 起，摘要包含 `tool_inventory` 和 `pi_mcp`，当时即使服务为空也记录 Pi 路径。#05（`84f9ca4`）新增 `degraded` 和 `mcp_services`，缺字段时查对应文件和安装记录。
 
 `v1/seep-workbench/current/bot/entry.json`、`resources.json` 和 `seep-kettu*` 属于旧私有部署，轻量版无需补装。若角色仍指向旧入口、摘要缺失或配置不符，保留现场，将版本、路线和脱敏后的差异反馈给维护者。不要复制旧备份或创建空文件来满足旧路径。
@@ -21,7 +23,7 @@
 2. **核对参数与安装结果**
 
    - `-Python` 指定解释器，省略时自动探测。写入前检查 Python 3.11+ 和隔离启动，指定的解释器未通过检查即停止。缺 `mcp` 时默认调用 `setup/install-python.ps1`，补装或复检失败即停止。`-SkipDeps` 跳过补装、离线包解压和 JS 构建，仍做预检和导入检查。此时若导入失败，`degraded=true`，跳过 `seep` 服务，其他服务独立判断。
-   - 默认校验三个离线归档的路径、文件内容和必要标记，只补缺项，遇到缺包、损坏或本地冲突即停。旧构建按源码及配置文件时间检查；失败的新构建会隔离保留。`-SkipDeps` 时不验证归档或构建时效。Node 服务须有 Node、非空入口和依赖标记。`-IdaRoot` 优先于 `SEEP_IDA_ROOT`，目录中有 `ida.exe` 才调用 IDA 安装助手，取得配置后才纳入服务。`-SkipIda` 跳过该助手和服务。`-SkipDeps` 会让该助手跳过 pip 安装，仍检查本地已有文件。
+   - 默认校验三个离线归档的路径、文件内容和必要标记，只补缺项，遇到缺包、损坏或本地冲突即停。对依赖包清单核对 JSON 结构、重复键及版本格式；有适用的锁文件时按锁定版本检查必需包。没有锁文件不代表已验证版本匹配。旧构建按源码及配置文件时间检查；失败的新构建会隔离保留。`-SkipDeps` 时不验证归档或构建时效。Node 服务须有 Node、非空入口和依赖标记。`-IdaRoot` 优先于 `SEEP_IDA_ROOT`，目录中有 `ida.exe` 才调用 IDA 安装助手，取得配置后才纳入服务。`-SkipIda` 跳过该助手和服务。`-SkipDeps` 会让该助手跳过 pip 安装，仍检查本地已有文件。
    - 脚本在 `agent_dir` 写入 `AGENTS.md`、`seep-system.md`，保留旧 `SYSTEM.md`，在 `extensions/` 安装 `security-audit-interceptor.ts`、`load-system-prompt.ts` 和 `cmd-guard`。
    - 默认将库存脚本复制到 `agent_dir/seep-inventory/tool_inventory.py` 并在已安装的 `AGENTS.md` 写入调用路径。`-SkipInventory` 跳过两项，`tool_inventory` 为 `null`。源脚本缺失时告警，摘要也将此项留空。用户的 `tools.json` 不属于安装文件。
    - `Tool/skill` 复制到 `shared_skills_dir`，排除 `update`，展平 `safe-skills`，发现无收据的同名目录会停止。已受管目录只更新内容未被改动的文件。`-SkipSkills` 跳过复制和清单生成，`shared_skills_manifest` 和 `shared_receipt` 均为 `null`。
@@ -35,7 +37,7 @@
 
    加载拦截扩展的 Pi 新会话默认关闭实验模式。以 `lab:` 或 `lab：` 开头的消息可在当前会话开启该模式，`退出实验` 可关闭。其他智能体不会继承 Pi 会话状态。自定义 `-AgentDir` 时另核对提示词来源，拦截扩展优先查找 `~/.pi/agent/seep-system.md`。
 
-5. **更新**。先核对工作树、目标提交、远端和分支跟踪关系，勿假定已配置 `upstream` 或跟踪分支。按维护者确认的版本同步，保留原摘要、清单和备份，核对参数后再重跑轻量安装脚本。对比新旧配置，复核两条加载路径和接单端结果。
+5. **更新（#19）**。本版通用更新脚本无参数或传 `-Check` / `--check` 时仅查询本地状态，不会拉取或重装。查询成功也不能说明已是上游最新版。`-ReinstallLocal` / `--reinstall-local` 明确选择从当前目录重装；旧参数 `-NoPull` / `--no-pull` 含义相同。查询与重装互斥。`-CheckCapabilities` / `--check-capabilities` 实际查询返回未测（退出 1）。原作者版本由维护者核实来源、固定完整提交后按 `fork/README.md` 比对。轻量安装单独维护，保留原摘要、清单和备份，复核更新后的差异。
 
 6. **收据与旧安装（#03）**。安装摘要中的 `agent_receipt` 和 `shared_receipt` 分别指向对应根下的 `.seep-install-receipt.json`。普通文件收据记录安装器实际写入的路径、类型、文件大小和摘要；目录归属不覆盖用户新增的子项。Pi 中完全相同的旧文件保留但不接管，遇到不同内容、在用的受管文件缺失或被改动时停止。先核对原件与本地修改，再决定如何处理。更新只清理本次组件中已退役且指纹仍相符的文件及空目录。
 
@@ -56,6 +58,6 @@
    python -IB setup/install_receipt.py remove --scope shared --agent "<共享根>"
    ```
 
-8. **卸载与快照（#12）**。按安装时的目录设置环境变量后，用 `setup/uninstall.ps1 -DryRun` 或 `setup/uninstall.sh --dry-run` 预览 Pi 卸载。存在收据时仅移除指纹匹配的文件、配置项和已清空的列明目录；无收据时走旧版兼容流程，保留全部技能目录。共享根单独预览，核对后加 `--apply`。用 `python -IB setup/pi-agent-snapshot.py snapshot before.json --shared-root "<共享根>"` 采集两根，操作后用相同参数生成 `after.json`，再运行 `python -IB setup/pi-agent-snapshot.py diff before.json after.json`。共享根须有有效收据，只比较列明项。省略 `--shared-root` 时只检查 Pi；快照保存到受管目录以外。
+8. **卸载与快照（#12）**。按安装时的目录设置环境变量后，用 `setup/uninstall.ps1 -DryRun` 或 `setup/uninstall.sh --dry-run` 预览 Pi 卸载。存在收据时仅移除指纹匹配的文件、配置项和已清空的列明目录；无收据时不删除文件、包或配置条目，深度清理也不按名称接管。旧备份仍可用于恢复。共享根单独预览，核对后加 `--apply`。用 `python -IB setup/pi-agent-snapshot.py snapshot before.json --shared-root "<共享根>"` 采集两根，操作后用相同参数生成 `after.json`，再运行 `python -IB setup/pi-agent-snapshot.py diff before.json after.json`。共享根须有有效收据，只比较列明项。省略 `--shared-root` 时只检查 Pi；快照保存到受管目录以外。
 
 9. **普通安装入口（#06、#09）**。PowerShell 必要步骤失败会传递非零退出码；可选步骤失败单独提示。Bash 的 Pi 预检和写入共用 `SEEP_MCP_TEMPLATE` 指定的文件，未设置时读取 `Tool/mcp/mcp.json.template`。当前分支没有随附默认模板。缺失、内容无效或无受支持条目时，在解压和安装 Python 依赖前停止；`--skip-pi` 跳过此项预检及写入。

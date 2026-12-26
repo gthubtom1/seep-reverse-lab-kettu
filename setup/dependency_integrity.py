@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path, PureWindowsPath
 import re
@@ -58,7 +59,67 @@ def member_parts(entry):
     return parts, directory
 
 
-def manifest(archive, target):
+def read_object(raw, label):
+    def unique(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError(f'duplicate key: {label}')
+        return obj
+
+    obj = json.loads(raw.decode('utf-8-sig'), object_pairs_hook=unique)
+    if not isinstance(obj, dict):
+        raise ValueError(f'invalid object: {label}')
+    return obj
+
+
+def pinned_versions(lock):
+    # Compare actual versions, not ranges. npm v1 records top-level dependencies
+    # by name; v2/v3 use paths, including nested packages and an empty root key.
+    modern = 'packages' in lock
+    entries = lock.get('packages' if modern else 'dependencies')
+    if not isinstance(entries, dict):
+        raise ValueError('invalid lock manifest')
+    versions = {}
+    for key, item in entries.items():
+        if modern and not key.startswith('node_modules/'):
+            continue
+        if not isinstance(item, dict) or item.get('link'):
+            raise ValueError(f'invalid or linked lock entry: {key}')
+        version = item.get('version')
+        if not isinstance(version, str) or not version:
+            raise ValueError(f'missing lock version: {key}')
+        versions[key.removeprefix('node_modules/')] = version, item.get('optional') is True
+    return versions
+
+
+def verify_metadata(archive, files, lock):
+    # Validate all present package roots, including scoped and nested packages.
+    actual = {}
+    for path, entry in files.items():
+        if not re.fullmatch(r'(?:(?:@[^/]+/)?[^/.@][^/]*/node_modules/)*(?:@[^/]+/)?[^/.@][^/]*/package\.json', path):
+            continue
+        pkg = read_object(archive.read(entry), path)
+        version = pkg.get('version')
+        if (not isinstance(pkg.get('name'), str) or not pkg['name'].strip()
+                or not isinstance(version, str)
+                or not re.fullmatch(r'(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}'
+                                    r'(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?', version, re.ASCII)):
+            raise ValueError(f'invalid package metadata: {path}')
+        actual[path.removesuffix('/package.json')] = version
+    if not any('/node_modules/' not in key for key in actual):
+        raise ValueError('missing node_modules metadata')
+    locks = [lock] if lock is not None else []
+    if '.package-lock.json' in files:
+        locks.append(read_object(archive.read(files['.package-lock.json']), '.package-lock.json'))
+    for data in locks:
+        for name, (expected, optional) in pinned_versions(data).items():
+            if optional and name not in actual:
+                continue
+            if actual.get(name) != expected:
+                raise ValueError(f'missing package or lock mismatch: {name}')
+
+
+def manifest(archive, target, lock=None):
     # A ZIP contains either the directory itself or its contents, never both.
     members = [(entry, *member_parts(entry)) for entry in archive.infolist()]
     roots = {parts[0] for _, parts, _ in members}
@@ -91,7 +152,8 @@ def manifest(archive, target):
     if target == '.venv':
         valid = {'pyvenv.cfg', 'Scripts/python.exe'} <= populated
     else:
-        valid = any(re.fullmatch(r'(?:@[^/]+/)?[^/.@][^/]*/package\.json', name) for name in populated)
+        verify_metadata(archive, files, lock)
+        return files
     if not valid:
         raise ValueError(f'missing or empty {target} markers')
     return files
@@ -102,8 +164,12 @@ def stage_package(root, archive_path, destination, stage):
     if inspect(archive_path) is None:
         raise FileNotFoundError(archive_path)
     pending = []
+    lock = None
+    lock_path = archive_path.parent / 'package-lock.json'
+    if destination.name == 'node_modules' and inspect(lock_path) is not None:
+        lock = read_object(lock_path.read_bytes(), lock_path)
     with ZipFile(archive_path) as archive:
-        for name, entry in manifest(archive, destination.name).items():
+        for name, entry in manifest(archive, destination.name, lock).items():
             path = destination / name
             check_parents(destination, path.parent)
             existing = inspect(path)
