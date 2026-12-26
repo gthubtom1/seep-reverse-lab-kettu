@@ -9,7 +9,7 @@ import unittest
 
 
 SETUP = Path(__file__).resolve().parent
-STEPS = ("extract-deps", "environment", "install-python", "install-pi", "generate-configs",
+STEPS = ("environment", "extract-deps", "install-python", "install-pi", "generate-configs",
          "install-capabilities", "install-ida", "verify")
 
 
@@ -74,6 +74,16 @@ exit 0''')
                 self.assertNotIn("最终校验通过", output)
                 self.assertNotIn("已部署完成", output)
 
+    def test_existing_directories_still_require_integrity_check(self):
+        safe = self.setup.parent / "Tool/mcp/Tool/safe"
+        for name in ("js-reverse-mcp", "playwright-mcp"):
+            (safe / name / "node_modules").mkdir(parents=True)
+        code, steps, output = self.run_install(FAIL_STEP="extract-deps")
+        self.assertEqual(code, 17, output)
+        self.assertEqual(steps, ("environment", "extract-deps"), output)
+        self.assertIn("[FAIL]", output)
+        self.assertNotIn("开工指南", output)
+
     def test_missing_required_script(self):
         (self.setup / "generate-configs.ps1").unlink()
         code, steps, output = self.run_install()
@@ -82,22 +92,44 @@ exit 0''')
         self.assertIn("[FAIL]", output)
         self.assertIn("generate-configs.ps1", output)
 
-    def test_failed_python_probe(self):
+    def stub_python_discovery(self):
         # Keep the environment decision, but stub command discovery and every executable.
         self.write("install", self.main.replace("function Test-Environment", r'''
 function Get-Command($Name) {
     if ($Name -in 'git', 'node') { return $Name }
+    if ($Name -eq 'python' -and $env:FALLBACK) { return [pscustomobject]@{Source=$env:FALLBACK} }
 }
 function node { $global:LASTEXITCODE = 17 }
 function git { $global:LASTEXITCODE = 17 }
 function Test-Environment'''))
+
+    def test_failed_python_probe(self):
+        self.stub_python_discovery()
         self.write("python", 'Write-Host "STEP=python-probe"; "Python 3.12"; exit 17')
         code, steps, output = self.run_install(SEEP_PYTHON=str(self.setup / "python.ps1"))
         self.assertNotEqual(code, 0, output)
-        self.assertEqual(steps, ("extract-deps", "python-probe"), output)
+        self.assertEqual(steps, ("python-probe",), output)
         self.assertIn("环境检测失败", output)
         self.assertIn("Node.js 版本检测失败", output)
         self.assertIn("Git 版本检测失败", output)
+
+    def test_python_minimum_and_fallback_before_extraction(self):
+        self.stub_python_discovery()
+        self.write("old", 'Write-Host "STEP=old"; "Python 3.10.14"; exit 0')
+        self.write("supported", 'Write-Host "STEP=supported"; "Python 3.11.0"; exit 0')
+        self.write("extract-deps", r'''
+if ($env:SEEP_PYTHON -cne $env:FALLBACK) { throw 'wrong interpreter' }
+Write-Host 'STEP=extract-deps'
+''')
+        old = str(self.setup / "old.ps1")
+        code, steps, output = self.run_install("-SkipPython", SEEP_PYTHON=old)
+        self.assertNotEqual(code, 0, output)
+        self.assertEqual(steps, ("old",), output)
+        self.assertIn("3.11+", output)
+
+        code, steps, output = self.run_install(SEEP_PYTHON=old, FALLBACK=str(self.setup / "supported.ps1"))
+        self.assertEqual(code, 0, output)
+        self.assertEqual(steps, ("old", "supported") + STEPS[1:], output)
 
     def test_only_verify(self):
         self.write("verify", r'''
@@ -111,7 +143,7 @@ exit 17
         self.assertEqual(steps, ("verify",), output)
 
     def test_stale_exit_and_optional_failures(self):
-        for step in ("install-python", "install-pi", "generate-configs", "verify"):
+        for step in ("extract-deps", "install-python", "install-pi", "generate-configs", "verify"):
             self.write(step, f'Write-Host "STEP={step}"')
         self.write("install-capabilities", 'Write-Host "STEP=install-capabilities"\nexit 17')
         self.write("install-ida", 'Write-Host "STEP=install-ida"\nthrow "optional error"')
@@ -141,7 +173,7 @@ exit 17
         flags = ("-SkipPython", "-SkipPi", "-SkipDsh", "-SkipCapabilities", "-SkipTools")
         code, steps, output = self.run_install(*flags)
         self.assertEqual(code, 0, output)
-        self.assertEqual(steps, ("extract-deps", "environment", "generate-configs", "verify"), output)
+        self.assertEqual(steps, ("environment", "extract-deps", "generate-configs", "verify"), output)
         for flag in flags:
             self.assertIn(flag, output)
         self.assertNotIn("全套组件已部署完成", output)
@@ -155,7 +187,7 @@ throw 'generation failed'
 ''')
         code, steps, output = self.run_install("-SkipPi", "-SkipPython", "-DshSkills", "none")
         self.assertNotEqual(code, 0, output)
-        self.assertEqual(steps, ("extract-deps", "environment", "generate-configs"), output)
+        self.assertEqual(steps, ("environment", "extract-deps", "generate-configs"), output)
         self.assertIn("generation failed", output)
 
 

@@ -50,7 +50,10 @@ exit 0
 }
 ''' + section(pi, '$savedSeepDir =', '# 挂载核心') + r'''
 Resolve-SeepPython
-$defaults = @{ mcpServers = @{}; packages = @('npm:临时测试') }
+$defaults = @{
+    mcpServers = @{ seep = @{ command = 'dummy' } }
+    packages = @('npm:临时测试')
+}
 function Fail-Apply {
     Check-Root
     $global:LASTEXITCODE = 0
@@ -63,7 +66,7 @@ function Fail-Apply {
 $configPython = if ($env:FAIL_PI) { 'Fail-Apply' } else { $env:TEST_PYTHON }
 ''' + pi[pi.index('function Invoke-PiInstall'):])
 
-    # Change location before all other steps, after the entry point chose its root.
+    # Change location after the environment check, before the configuration steps.
     write("extract-deps.ps1", 'Check-Root\nSet-Location -LiteralPath $PSScriptRoot\nexit 0')
     write("verify.ps1", r'''
 param([switch]$Detailed)
@@ -178,7 +181,8 @@ class InstallCases:
         for name in ("install_receipt.py", "mcp-merge.py"):
             shutil.copyfile(SETUP / name, setup / name)
         (setup.parent / "Tool/mcp").mkdir(parents=True)
-        (setup.parent / "Tool/mcp/mcp.json.template").write_bytes(b'{"mcpServers":{}}')
+        (setup.parent / "Tool/mcp/mcp.json.template").write_bytes(
+            b'{"mcpServers":{"seep":{"command":"dummy"}}}')
         demo = setup.parent / "Tool/skill/demo"
         demo.mkdir(parents=True)
         (demo / "new").write_bytes(b"fixture")
@@ -237,6 +241,8 @@ class InstallCases:
             if agent == expected and (self.ps or not options.get("NO_VENV")):
                 self.assertEqual((demo / "new").read_bytes(), b"fixture")
                 if self.ps:
+                    config = json.loads((agent / "mcp.json").read_bytes())
+                    self.assertEqual(config["mcpServers"]["seep"]["command"], "dummy")
                     settings = json.loads((agent / "settings.json").read_bytes())
                     self.assertEqual(settings["packages"], ["npm:临时测试"])
             else:

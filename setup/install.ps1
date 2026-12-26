@@ -2,7 +2,7 @@
 <#
   Seep 逆向工程工作台 —— 一键安装总控 (加强交互与无损部署版)
   包含：
-    1. 解压离线依赖 (node_modules.zip)
+    1. 检查运行环境，校验并按需解压离线依赖 (node_modules.zip)
     2. Python 协议依赖安装
     3. DSH 配置生成（Pi 的接线在单独的 install-pi.ps1）
     4. 外部能力包（Web 取证 / Android 工具箱 / 可选扫描器）
@@ -114,7 +114,8 @@ function Test-Environment {
     foreach ($c in ($pyCands | Select-Object -Unique)) {
         if (-not (Test-Path -LiteralPath $c)) { continue }
         $ver = (& $c --version 2>&1 | Out-String).Trim()
-        if ($LASTEXITCODE -eq 0 -and $ver -match '^Python \d+\.\d+') {
+        if ($LASTEXITCODE -eq 0 -and $ver -match '^Python (\d+\.\d+)(?:\.|$)' -and
+            [version]$Matches[1] -ge [version]'3.11') {
             Write-Ok "Python 可用: $ver ($c)"
             $env:SEEP_PYTHON = $c
             $pythonReady = $true
@@ -181,15 +182,6 @@ if ($OnlyVerify) {
     exit 0
 }
 
-# 首次部署：解压 node_modules（GitHub clone 后只需一次）
-if (-not (Test-Path (Join-Path $Root 'Tool\mcp\Tool\safe\js-reverse-mcp\node_modules')) -or
-    -not (Test-Path (Join-Path $Root 'Tool\mcp\Tool\safe\playwright-mcp\node_modules'))) {
-    Write-Step '解压离线依赖包（首次部署）'
-    Invoke-InstallStep 'extract-deps.ps1'
-} else {
-    Write-Info '离线依赖目录已存在，跳过解压'
-}
-
 Test-Environment
 
 if ($script:Failed.Count -gt 0) {
@@ -197,6 +189,10 @@ if ($script:Failed.Count -gt 0) {
     Write-Host "`n请先解决上述问题（见 MANUAL\PREREQUISITES.md），然后重新运行。" -ForegroundColor Yellow
     exit 1
 }
+
+# 目录存在时也要校验文件完整性，由解压脚本判断是否需要修复。
+Write-Step '校验并按需解压离线依赖包'
+Invoke-InstallStep 'extract-deps.ps1'
 
 if (-not $SkipPython) {
     Write-Step '安装 Python 协议依赖'
