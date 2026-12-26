@@ -4,8 +4,8 @@
   ================================================================
   设计原则：**只移除工作台自己装的东西，绝不碰你的数据。**
 
-  卸载范围（精准白名单，逐项可关）：
-    · ~/.pi/agent/skills/<工作台技能>      —— 仅工作台自带的 9 大技能
+  有安装收据时，仅通过收据助手预览、备份并移除匹配项。
+  无收据时保留全部技能目录，按旧版规则处理以下内容：
     · ~/.pi/agent/AGENTS.md / SYSTEM.md    —— 工作台写入的提示词
     · ~/.pi/agent/extensions/*.ts          —— 工作台扩展
     · ~/.pi/agent/mcp.json 中的 seep / js-reverse / playwright 条目
@@ -82,7 +82,6 @@ try {
     Write-Error $_
     exit 1
 }
-$SkillsDir = Join-Path $AgentDir 'skills'
 $ExtDir    = Join-Path $AgentDir 'extensions'
 $McpJson   = Join-Path $AgentDir 'mcp.json'
 $SetJson   = Join-Path $AgentDir 'settings.json'
@@ -116,22 +115,6 @@ function Read-JsonFile([string]$path) {
 # ---------------------------------------------------------------------------
 # 工作台「自有资产」清单 —— 与 install-pi.ps1 严格对齐
 # ---------------------------------------------------------------------------
-function Get-WorkbenchSkillNames {
-    $names = @()
-    $src = Join-Path $Root 'Tool\skill'
-    if (-not (Test-Path -LiteralPath $src)) { return $names }
-    foreach ($s in (Get-ChildItem -LiteralPath $src -Directory -ErrorAction SilentlyContinue)) {
-        if ($s.Name -eq 'safe-skills') {
-            foreach ($sub in (Get-ChildItem -LiteralPath $s.FullName -Directory -ErrorAction SilentlyContinue)) {
-                $names += $sub.Name
-            }
-        } elseif ($s.Name -ne 'update') {
-            $names += $s.Name
-        }
-    }
-    return ($names | Select-Object -Unique)
-}
-
 $WorkbenchPackages = @(
     'npm:pi-open-tui', 'npm:pi-web-access', 'npm:@juicesharp/rpiv-todo',
     'npm:@narumitw/pi-btw', 'npm:@narumitw/pi-plan-mode', 'npm:@narumitw/pi-usage',
@@ -166,6 +149,22 @@ function Backup-Item([string]$src, [string]$backupRoot, [string]$label) {
 # ===========================================================================
 # 模式 A：从备份恢复
 # ===========================================================================
+$helper = Join-Path $ScriptDir 'install_receipt.py'
+
+# 只有路径确实缺失时才允许使用旧版流程，断链或访问失败都必须停止。
+function Test-ReceiptFile([string]$path) {
+    $ErrorActionPreference = 'Stop'
+    try {
+        $attributes = [IO.File]::GetAttributes($path)
+    } catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] {
+        return $false
+    }
+    if ($attributes -band ([IO.FileAttributes]::ReparsePoint -bor [IO.FileAttributes]::Directory)) {
+        throw "收据或恢复日志必须是普通文件: $path"
+    }
+    return $true
+}
+
 Write-Info "Agent 目录: $AgentDir"
 if ($PSBoundParameters.ContainsKey('Restore')) {
     Write-Host "`n╔══════════════════════════════════════════════════════════════╗" -ForegroundColor Magenta
@@ -174,6 +173,21 @@ if ($PSBoundParameters.ContainsKey('Restore')) {
 
     if (-not (Test-Path -LiteralPath $Restore -PathType Container)) {
         Write-Fail "备份目录不存在: $Restore"
+        exit 1
+    }
+    $ErrorActionPreference = 'Stop'
+    if ([IO.File]::GetAttributes($Restore) -band [IO.FileAttributes]::ReparsePoint) {
+        Write-Fail "备份目录不能是链接: $Restore"
+        exit 1
+    }
+    if (Test-ReceiptFile (Join-Path $Restore '.seep-recovery.json')) {
+        $recoverArgs = @('-IB', $helper, 'recover', '--agent', $AgentDir, '--backup', $Restore)
+        if (-not $DryRun) { $recoverArgs += '--apply' }
+        & python @recoverArgs
+        exit $LASTEXITCODE
+    }
+    if ([IO.Path]::GetFileName($Restore) -cmatch '^backup-(pi|uninstall|kettu-bot)-[0-9a-f]{12}$') {
+        Write-Fail '新格式备份缺少 .seep-recovery.json，已停止恢复'
         exit 1
     }
     Write-Step "1/2  扫描备份内容"
@@ -212,19 +226,43 @@ Write-Host "║   Seep 逆向工程工作台 —— 一键卸载                
 Write-Host "╚══════════════════════════════════════════════════════════════╝" -ForegroundColor Magenta
 if ($DryRun) { Write-Warn2 'DRY-RUN 模式：只预览，不做任何修改' }
 
+function Confirm-Uninstall([int]$totalToRemove) {
+    if ($totalToRemove -eq 0) {
+        Write-Host "`n[√] 没有符合移除条件的项目。" -ForegroundColor Green
+        exit 0
+    }
+
+    if ($DryRun) {
+        Write-Host "`n[DRY-RUN] 以上 $totalToRemove 项将被移除，未做任何修改。" -ForegroundColor Yellow
+        Write-Info '去掉 -DryRun 参数即可真正执行'
+        exit 0
+    }
+
+    if (-not $Yes) {
+        Write-Host "`n即将移除以上 $totalToRemove 项。你的数据（模型凭据 / 自定义配置）不会被触碰。" -ForegroundColor Yellow
+        $ans = Read-Host '确认卸载？输入 yes 继续'
+        if ($ans -notin @('yes', 'y', 'Y', 'YES')) { Write-Info '已取消'; exit 0 }
+    }
+}
+
+if (Test-ReceiptFile (Join-Path $AgentDir '.seep-install-receipt.json')) {
+    $ErrorActionPreference = 'Stop'
+    $receiptArgs = @('-IB', $helper, 'remove', '--agent', $AgentDir)
+    if ($KeepSkills) { $receiptArgs += '--keep-skills' }
+    if ($KeepPrompts) { $receiptArgs += '--keep-prompts' }
+
+    Write-Step '按安装收据预览将要移除的内容'
+    $preview = @(& python @receiptArgs)
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    foreach ($item in $preview) { Write-Info $item }
+    Confirm-Uninstall $preview.Count
+    & python @receiptArgs --apply
+    exit $LASTEXITCODE
+}
+
 # ---------------------------------------------------------------- 1. 盘点
 Write-Step '1/5  盘点将要移除的内容'
 $plan = [ordered]@{}
-
-$skillNames = @(Get-WorkbenchSkillNames)
-$skillHits = @()
-if (-not $KeepSkills) {
-    foreach ($n in $skillNames) {
-        $p = Join-Path $SkillsDir $n
-        if (Test-Path -LiteralPath $p -PathType Container) { $skillHits += $n }
-    }
-}
-$plan['技能 (skills)'] = $skillHits
 
 # 仅处理仓库中有同名原件、内容相同且两端均为独立普通文件的副本。
 function Test-PromptCopy([string]$relative) {
@@ -301,33 +339,11 @@ if ($mcpCfg -and $mcpCfg.mcpServers) {
     }
 }
 if ($userMcp.Count -gt 0) { Write-Ok "保留你自己的 MCP 条目: $($userMcp -join ', ')" }
-$userSkills = @()
-if (Test-Path -LiteralPath $SkillsDir) {
-    foreach ($d in (Get-ChildItem -LiteralPath $SkillsDir -Directory -ErrorAction SilentlyContinue)) {
-        if ($skillNames -notcontains $d.Name) { $userSkills += $d.Name }
-    }
-}
-if ($userSkills.Count -gt 0) { Write-Ok "保留你自己安装的技能: $($userSkills -join ', ')" }
+Write-Info '无安装收据，保留全部技能目录'
 
 $totalToRemove = 0
 foreach ($k in $plan.Keys) { $totalToRemove += $plan[$k].Count }
-if ($totalToRemove -eq 0) {
-    Write-Host "`n[√] 没有发现需要移除的工作台内容，系统已是干净状态。" -ForegroundColor Green
-    exit 0
-}
-
-if ($DryRun) {
-    Write-Host "`n[DRY-RUN] 以上 $totalToRemove 项将被移除，未做任何修改。" -ForegroundColor Yellow
-    Write-Info '去掉 -DryRun 参数即可真正执行'
-    exit 0
-}
-
-# ---------------------------------------------------------------- 3. 确认
-if (-not $Yes) {
-    Write-Host "`n即将移除以上 $totalToRemove 项。你的数据（模型凭据 / 自定义配置）不会被触碰。" -ForegroundColor Yellow
-    $ans = Read-Host '确认卸载？输入 yes 继续'
-    if ($ans -notin @('yes', 'y', 'Y', 'YES')) { Write-Info '已取消'; exit 0 }
-}
+Confirm-Uninstall $totalToRemove
 
 # ---------------------------------------------------------------- 4. 执行
 Write-Step '3/5  备份受影响文件'
@@ -336,7 +352,6 @@ $backupRoot = Join-Path $AgentDir "backup-uninstall-$stamp"
 New-Item -ItemType Directory -Path $backupRoot -ErrorAction Stop | Out-Null
 Write-Info "备份目录: $backupRoot"
 
-foreach ($n in $skillHits)   { Backup-Item (Join-Path $SkillsDir $n) $backupRoot "skills/$n" }
 foreach ($f in $promptHits) { Backup-Item (Join-Path $AgentDir $f) $backupRoot $f }
 if ($mcpHits.Count -gt 0 -or $pkgHits.Count -gt 0) {
     Backup-Item $McpJson $backupRoot 'mcp.json'
@@ -345,12 +360,6 @@ if ($mcpHits.Count -gt 0 -or $pkgHits.Count -gt 0) {
 if ($flagHits.Count -gt 0) { Backup-Item $LabFlag $backupRoot 'lab-mode.flag' }
 
 Write-Step '4/5  执行移除'
-foreach ($n in $skillHits) {
-    try {
-        Remove-Item -LiteralPath (Join-Path $SkillsDir $n) -Recurse -Force -ErrorAction Stop
-        Write-Ok "已移除技能: $n"; $script:Removed++
-    } catch { Write-Fail "移除技能失败: $n"; $script:Failed++ }
-}
 foreach ($f in $promptHits) {
     if (-not (Test-PromptCopy $f)) { continue }
     $p = Join-Path $AgentDir ($f -replace '/', '\')

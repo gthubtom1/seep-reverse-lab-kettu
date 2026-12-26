@@ -13,13 +13,16 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 INSTALLER = Path("setup/kettu-bot/install-kettu-bot.ps1")
 
-# Only run the real JSON guard from the isolated copy. Stub dependency checks and all other helpers.
+# Only run the file protection helpers in the isolated copy. Stub dependency checks.
 PYTHON = r"""@echo off
-if /i "%~nx3"=="mcp-merge.py" (
+if /i "%~nx3"=="mcp-merge.py" goto protect
+if /i "%~nx3"=="install_receipt.py" goto protect
+goto probe
+:protect
     "%GUARD_PYTHON%" %*
     if errorlevel 1 exit /b 1
     exit /b 0
-)
+:probe
 >>calls echo [%~nx0]
 if "%~1"=="--version" (
     >>calls echo --version
@@ -70,6 +73,8 @@ $options = @{
     SkipIda = $true
 }
 if ($env:EXPLICIT) { $options.Python = $env:EXPLICIT }
+if ($env:USE_ROOT_ENV) { $options.Remove('AgentDir') }
+if ($env:OVERLAP) { $options.SharedSkillsDir = "$PWD\out\agent\nested" }
 if ($env:FAKE_IDA) {
     $options.SkipIda = $false
     $options.IdaRoot = "$PWD\fixture"
@@ -90,15 +95,16 @@ class Preflight:
         self.selected = self.root / "my python.cmd"
         self.fallback = self.root / "bin/python.cmd"
         for name in ("setup/kettu-bot/pi-extensions/cmd-guard/index.ts",
-                     "setup/kettu-bot/install_shared_skills.py", "Tool/prompts/SYSTEM.md",
+                     "Tool/prompts/SYSTEM.md",
                      "Tool/prompts/AGENTS.md", "Tool/prompts/extensions/stub.ts",
-                     "Tool/skill/stub", "Tool/scripts/tool_inventory.py", "Tool/mcp/seep_mcp_server.py",
+                     "Tool/skill/stub/demo.txt", "Tool/scripts/tool_inventory.py", "Tool/mcp/seep_mcp_server.py",
                      "Tool/mcp/Tool/safe/js-reverse-mcp/build/src/index.js", "bin/node.exe"):
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.touch()
         shutil.copyfile(ROOT / INSTALLER, self.root / INSTALLER)
         shutil.copyfile(ROOT / "setup/mcp-merge.py", self.root / "setup/mcp-merge.py")
+        shutil.copyfile(ROOT / "setup/install_receipt.py", self.root / "setup/install_receipt.py")
         self.selected.write_text(PYTHON, encoding="ascii")
         fallback = PYTHON.replace("%VERSION_TEXT%", "Python 3.12.1").replace("%VERSION_RC%", "0")
         self.fallback.write_text(fallback, encoding="ascii")
@@ -242,6 +248,46 @@ class Preflight:
         self.run_cli("SkipDeps", "SkipSkills")
         self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), before)
 
+    def test_agent_directory_precedence(self):
+        for use_env, seep, expected in [("1", "", "from Pi"), ("1", "from Seep", "from Seep"),
+                                        ("", "from Seep", "out/agent")]:
+            with self.subTest(expected=expected):
+                self.run_cli("SkipDeps", "SkipSkills", USE_ROOT_ENV=use_env,
+                             SEEP_AGENT_DIR=seep, PI_CODING_AGENT_DIR="from Pi")
+                root = self.root / expected
+                self.assertEqual(Path(self.summary()["agent_dir"]), root)
+                self.assertEqual(Path(self.summary()["agent_receipt"]), root / ".seep-install-receipt.json")
+                self.assertTrue((root / ".seep-install-receipt.json").is_file())
+
+    def test_shared_conflict_before_pi_or_state_and_retry(self):
+        private = self.root / "out/shared skills/stub/personal"
+        private.parent.mkdir(parents=True)
+        private.write_bytes(b"private")
+        self.run_cli("SkipDeps", existing=True, error="安装文件校验")
+        self.assertFalse(self.agent.exists())
+        self.assertFalse(self.state.exists())
+        private.parent.rename(private.parent.with_name("untouched"))
+        self.run_cli("SkipDeps")
+        self.assertEqual((private.parent.parent / "untouched/personal").read_bytes(), b"private")
+        self.assertEqual(json.loads((self.state / "shared-skills-manifest.json").read_bytes())["receipt"],
+                         self.summary()["shared_receipt"])
+
+    def test_overlapping_roots_fail_before_copy(self):
+        self.run_cli("SkipDeps", OVERLAP="1", error="安装文件校验")
+        self.assertFalse(list((self.root / "tmp").glob("pi-files-*")))
+
+    def test_personal_inventory_and_system_survive(self):
+        self.agent.mkdir(parents=True)
+        for name in ("SYSTEM.md", "tools.json"):
+            (self.agent / name).write_bytes(b"personal")
+        (self.root / "Tool/scripts/tool_inventory.py").unlink()
+        self.run_cli("SkipDeps")
+        self.assertIsNone(self.summary()["tool_inventory"])
+        owned = json.loads(Path(self.summary()["agent_receipt"]).read_bytes())["entries"]
+        for name in ("SYSTEM.md", "tools.json"):
+            self.assertNotIn(name, owned)
+            self.assertEqual((self.agent / name).read_bytes(), b"personal")
+
     def test_auto_prefers_valid_env_without_mcp(self):
         self.run_cli("SkipDeps", "SkipSkills", EXPLICIT="", SEEP_PYTHON=str(self.selected))
         self.assertEqual(self.summary()["python"], str(self.selected))
@@ -271,9 +317,13 @@ class Preflight:
         expected += ["[my python.cmd]", "-c", "import mcp"] * (1 if skip_deps else 2)
         manifest = self.state / "shared-skills-manifest.json"
         if not skip_skills:
-            expected += ["[my python.cmd]", "-I", "-B", str(self.root / INSTALLER.parent / "install_shared_skills.py"),
-                         "--source", str(self.root / "Tool/skill"), "--target", str(self.root / "out/shared skills"),
-                         "--manifest", str(manifest), "--backup-root", str(self.root / "out/data/backups/shared-skills")]
+            self.assertEqual(json.loads(manifest.read_bytes())["managed_directories"], ["stub"])
+            self.assertTrue((self.root / "out/shared skills/stub/demo.txt").is_file())
+            self.assertTrue(Path(summary["shared_receipt"]).is_file())
+        else:
+            self.assertFalse((self.root / "out/shared skills").exists())
+            self.assertIsNone(summary["shared_receipt"])
+        self.assertTrue(Path(summary["agent_receipt"]).is_file())
         self.assertEqual(self.calls, expected)
         self.assertEqual(summary["shared_skills_manifest"], None if skip_skills else str(manifest))
         self.assertEqual(summary["degraded"], skip_deps)

@@ -4,8 +4,8 @@
 # ============================================================================
 #  设计原则：只移除工作台自己装的东西，绝不碰你的数据。
 #
-#  卸载范围（逐项可关）：
-#    · ~/.pi/agent/skills/<工作台技能>      —— 仅工作台自带的 9 大技能
+#  有安装收据时，仅通过收据助手预览、备份并移除匹配项。
+#  无收据时保留全部技能目录，按旧版规则处理以下内容：
 #    · ~/.pi/agent/AGENTS.md / SYSTEM.md    —— 工作台写入的提示词
 #    · ~/.pi/agent/extensions/*.ts          —— 工作台扩展
 #    · ~/.pi/agent/mcp.json 中的 seep / js-reverse / playwright 条目
@@ -84,13 +84,16 @@ if [ -z "$AGENT_DIR" ]; then
     AGENT_DIR="$HOME/.pi/agent"
 fi
 AGENT_DIR="$(safe_directory "$AGENT_DIR")" || { echo 'Agent 目录无效或指向根目录' >&2; exit 1; }
-SKILLS_DIR="$AGENT_DIR/skills"
 EXT_DIR="$AGENT_DIR/extensions"
-# Git Bash 对含括号的参数可能跳过路径转换。给本机 Python 和备份命令使用同一路径。
-CONFIG_DIR="$AGENT_DIR"
-case "$OSTYPE" in
-    msys*|cygwin*) CONFIG_DIR="$(cygpath -m -- "$AGENT_DIR")" || exit 1 ;;
-esac
+# Git Bash 对含括号的参数可能跳过路径转换。显式给本机 Python 传绝对路径。
+python_path() {
+    case "$OSTYPE" in
+        msys*|cygwin*) cygpath -m -- "$1" ;;
+        *) printf '%s\n' "$1" ;;
+    esac
+}
+CONFIG_DIR="$(python_path "$AGENT_DIR")" || exit 1
+HELPER="$(python_path "$SCRIPT_DIR/install_receipt.py")" || exit 1
 MCP_JSON="$CONFIG_DIR/mcp.json"
 SET_JSON="$CONFIG_DIR/settings.json"
 LAB_FLAG="$AGENT_DIR/lab-mode.flag"
@@ -113,22 +116,6 @@ REMOVED=0; FAILED=0
 # ---------------------------------------------------------------------------
 # 工作台自有资产清单（与 install.sh / install-pi.ps1 严格对齐）
 # ---------------------------------------------------------------------------
-workbench_skill_names() {
-    local src="$ROOT/Tool/skill" d sub
-    [ -d "$src" ] || return 0
-    {
-        for d in "$src"/*/; do
-            [ -d "$d" ] || continue
-            local name; name="$(basename "$d")"
-            if [ "$name" = "safe-skills" ]; then
-                for sub in "$d"*/; do [ -d "$sub" ] && basename "$sub"; done
-            elif [ "$name" != "update" ]; then
-                echo "$name"
-            fi
-        done
-    } | awk '!seen[$0]++'
-}
-
 WORKBENCH_PACKAGES=(
     "npm:pi-open-tui" "npm:pi-web-access" "npm:@juicesharp/rpiv-todo"
     "npm:@narumitw/pi-btw" "npm:@narumitw/pi-plan-mode" "npm:@narumitw/pi-usage"
@@ -197,8 +184,26 @@ if [ -n "$RESTORE" ]; then
     echo -e "${MAGENTA}║   Seep Lab —— 从备份恢复                                   ║${RESET}"
     echo -e "${MAGENTA}╚══════════════════════════════════════════════════════════════╝${RESET}"
 
+    if [ -L "${RESTORE%/}" ]; then fail '备份目录不能是链接'; exit 1; fi
     RESTORE="$(safe_directory "$RESTORE")" || { fail '备份目录无效或指向根目录'; exit 1; }
     if [ ! -d "$RESTORE" ]; then fail "备份目录不存在: $RESTORE"; exit 1; fi
+
+    JOURNAL="$RESTORE/.seep-recovery.json"
+    if [ -L "$JOURNAL" ] || [ -e "$JOURNAL" ]; then
+        if [ -L "$JOURNAL" ] || [ ! -f "$JOURNAL" ]; then
+            fail "恢复日志必须是普通文件: $JOURNAL"
+            exit 1
+        fi
+        BACKUP="$(python_path "$RESTORE")" || exit 1
+        RECOVER=(python -IB "$HELPER" recover --agent "$CONFIG_DIR" --backup "$BACKUP")
+        [ "$DRY_RUN" = "1" ] || RECOVER+=(--apply)
+        "${RECOVER[@]}"
+        exit $?
+    fi
+    if [[ ${RESTORE##*/} =~ ^backup-(pi|uninstall|kettu-bot)-[0-9a-f]{12}$ ]]; then
+        fail '新格式备份缺少 .seep-recovery.json，已停止恢复'
+        exit 1
+    fi
 
     step "1/2  扫描备份内容"
     info "备份目录: $RESTORE"
@@ -234,17 +239,53 @@ echo -e "${MAGENTA}║   Seep 逆向工程工作台 —— 一键卸载         
 echo -e "${MAGENTA}╚══════════════════════════════════════════════════════════════╝${RESET}"
 [ "$DRY_RUN" = "1" ] && warn 'DRY-RUN 模式：只预览，不做任何修改'
 
+confirm_uninstall() {
+    local total="$1" ans
+    if [ "$total" -eq 0 ]; then
+        echo -e "\n${GREEN}[√] 没有符合移除条件的项目。${RESET}"
+        exit 0
+    fi
+
+    if [ "$DRY_RUN" = "1" ]; then
+        echo -e "\n${YELLOW}[DRY-RUN] 以上 $total 项将被移除，未做任何修改。${RESET}"
+        info '去掉 --dry-run 参数即可真正执行'
+        exit 0
+    fi
+
+    if [ "$ASSUME_YES" = "0" ]; then
+        echo -e "\n${YELLOW}即将移除以上 $total 项。你的数据（模型凭据 / 自定义配置）不会被触碰。${RESET}"
+        read -r -p '确认卸载？输入 yes 继续: ' ans || { info '已取消'; exit 0; }
+        case "$ans" in yes|y|Y|YES) ;; *) info '已取消'; exit 0 ;; esac
+    fi
+}
+
+# 只把助手输出当作预览文本。收据模式的所有退出路径均在旧版盘点之前。
+RECEIPT="$AGENT_DIR/.seep-install-receipt.json"
+if [ -L "$RECEIPT" ] || [ -e "$RECEIPT" ]; then
+    if [ -L "$RECEIPT" ] || [ ! -f "$RECEIPT" ]; then
+        fail "安装收据必须是普通文件: $RECEIPT"
+        exit 1
+    fi
+    REMOVE=(python -IB "$HELPER" remove --agent "$CONFIG_DIR")
+    [ "$KEEP_SKILLS" = "1" ] && REMOVE+=(--keep-skills)
+    [ "$KEEP_PROMPTS" = "1" ] && REMOVE+=(--keep-prompts)
+
+    step '按安装收据预览将要移除的内容'
+    PREVIEW="$("${REMOVE[@]}")" || exit $?
+    TOTAL=0
+    while IFS= read -r item; do
+        item="${item%$'\r'}"
+        [ -n "$item" ] || continue
+        printf '    %s\n' "$item"
+        TOTAL=$((TOTAL + 1))
+    done <<< "$PREVIEW"
+    confirm_uninstall "$TOTAL"
+    "${REMOVE[@]}" --apply
+    exit $?
+fi
+
 # ---------------------------------------------------------------- 1. 盘点
 step '1/5  盘点将要移除的内容'
-
-SKILL_NAMES=$(workbench_skill_names)
-SKILL_HITS=()
-if [ "$KEEP_SKILLS" = "0" ]; then
-    while IFS= read -r n; do
-        [ -z "$n" ] && continue
-        [ -d "$SKILLS_DIR/$n" ] && SKILL_HITS+=("$n")
-    done <<< "$SKILL_NAMES"
-fi
 
 # 仅处理仓库中有同名原件、内容相同且两端均为独立普通文件的副本。
 matches_prompt_source() {
@@ -297,7 +338,6 @@ report_plan() {  # report_plan <label> <count> <joined>
     local label="$1" n="$2" joined="$3"
     if [ "$n" -eq 0 ]; then info "$label : （无）"; else ok "$label : $n 项 -> $joined"; fi
 }
-report_plan '技能 (skills)'        "${#SKILL_HITS[@]}"  "$(IFS=', '; echo "${SKILL_HITS[*]:-}")"
 report_plan '提示词与扩展'          "${#PROMPT_HITS[@]}" "$(IFS=', '; echo "${PROMPT_HITS[*]:-}")"
 report_plan 'MCP 条目'             "${#MCP_HITS[@]}"    "$(IFS=', '; echo "${MCP_HITS[*]:-}")"
 report_plan 'settings packages'    "${#PKG_HITS[@]}"    "$(IFS=', '; echo "${PKG_HITS[*]:-}")"
@@ -315,34 +355,10 @@ while IFS= read -r k; do
     mcp_entry_is_ours "$k" || USER_MCP+=("$k")
 done < <(json_keys "$MCP_JSON" mcpServers)
 [ "${#USER_MCP[@]}" -gt 0 ] && ok "保留你自己的 MCP 条目: $(IFS=', '; echo "${USER_MCP[*]}")"
-USER_SKILLS=()
-if [ -d "$SKILLS_DIR" ]; then
-    for d in "$SKILLS_DIR"/*/; do
-        [ -d "$d" ] || continue
-        n="$(basename "$d")"
-        echo "$SKILL_NAMES" | grep -qx "$n" || USER_SKILLS+=("$n")
-    done
-fi
-[ "${#USER_SKILLS[@]}" -gt 0 ] && ok "保留你自己安装的技能: $(IFS=', '; echo "${USER_SKILLS[*]}")"
+info '无安装收据，保留全部技能目录'
 
-TOTAL=$(( ${#SKILL_HITS[@]} + ${#PROMPT_HITS[@]} + ${#MCP_HITS[@]} + ${#PKG_HITS[@]} + ${#FLAG_HITS[@]} ))
-if [ "$TOTAL" -eq 0 ]; then
-    echo -e "\n${GREEN}[√] 没有发现需要移除的工作台内容，系统已是干净状态。${RESET}"
-    exit 0
-fi
-
-if [ "$DRY_RUN" = "1" ]; then
-    echo -e "\n${YELLOW}[DRY-RUN] 以上 $TOTAL 项将被移除，未做任何修改。${RESET}"
-    info '去掉 --dry-run 参数即可真正执行'
-    exit 0
-fi
-
-# ---------------------------------------------------------------- 3. 确认
-if [ "$ASSUME_YES" = "0" ]; then
-    echo -e "\n${YELLOW}即将移除以上 $TOTAL 项。你的数据（模型凭据 / 自定义配置）不会被触碰。${RESET}"
-    read -r -p '确认卸载？输入 yes 继续: ' ans
-    case "$ans" in yes|y|Y|YES) ;; *) info '已取消'; exit 0 ;; esac
-fi
+TOTAL=$(( ${#PROMPT_HITS[@]} + ${#MCP_HITS[@]} + ${#PKG_HITS[@]} + ${#FLAG_HITS[@]} ))
+confirm_uninstall "$TOTAL"
 
 # ---------------------------------------------------------------- 4. 执行
 step '3/5  备份受影响文件'
@@ -357,7 +373,6 @@ backup_item() {  # backup_item <src> <rel-label>
     cp -r "$1" "$BACKUP_ROOT/$2" || { fail "备份失败: $2"; exit 1; }
     info "已备份: $2"
 }
-for n in "${SKILL_HITS[@]:-}";  do [ -n "$n" ] && backup_item "$SKILLS_DIR/$n" "skills/$n"; done
 for f in "${PROMPT_HITS[@]:-}"; do [ -n "$f" ] && backup_item "$AGENT_DIR/$f" "$f"; done
 if [ "${#MCP_HITS[@]}" -gt 0 ] || [ "${#PKG_HITS[@]}" -gt 0 ]; then
     backup_item "$MCP_JSON" 'mcp.json'
@@ -366,11 +381,6 @@ fi
 [ "${#FLAG_HITS[@]}" -gt 0 ] && backup_item "$LAB_FLAG" 'lab-mode.flag'
 
 step '4/5  执行移除'
-for n in "${SKILL_HITS[@]:-}"; do
-    [ -z "$n" ] && continue
-    if rm -rf "$SKILLS_DIR/$n" 2>/dev/null; then ok "已移除技能: $n"; REMOVED=$((REMOVED+1))
-    else fail "移除技能失败: $n"; FAILED=$((FAILED+1)); fi
-done
 for f in "${PROMPT_HITS[@]:-}"; do
     [ -z "$f" ] && continue
     matches_prompt_source "$f" || continue

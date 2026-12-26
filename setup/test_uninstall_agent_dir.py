@@ -19,6 +19,20 @@ if os.name == "nt" and shutil.which("git"):
 PWSH = shutil.which("pwsh")
 WINDOWS_PS = shutil.which("powershell")
 
+MOCK_HELPER = """import json, os, sys
+
+assert sys.flags.isolated and sys.dont_write_bytecode
+with open(os.environ['CALLS'], 'a', encoding='utf-8') as log:
+    print(json.dumps(sys.argv[1:]), file=log)
+if sys.argv[1] == 'recover':
+    sys.exit(int(os.environ.get('RECOVER_CODE', '0')))
+if '--apply' in sys.argv:
+    sys.exit(int(os.environ.get('APPLY_CODE', '0')))
+if os.environ.get('PREVIEW'):
+    print(os.environ['PREVIEW'])
+sys.exit(int(os.environ.get('PREVIEW_CODE', '0')))
+"""
+
 
 def snapshot(folder):
     return {p.relative_to(folder): p.read_bytes() if p.is_file() else None
@@ -67,9 +81,12 @@ class UninstallCases:
                             'export PATH="/usr/bin:/bin:$PATH"\nexec bash "$@"', "bash", script.as_posix()]
             self.dry, self.yes, self.restore = "--dry-run", "--yes", "--restore"
 
-    def invoke(self, *args, invalid=False):
-        result = subprocess.run([*self.command, *args], cwd=self.caller, env=self.env,
-                                timeout=30, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+    def invoke(self, *args, invalid=False, answer=None):
+        command = self.command.copy()
+        if self.ps and answer is not None:
+            command.remove("-NonInteractive")
+        result = subprocess.run([*command, *args], cwd=self.caller, env=self.env,
+                                timeout=30, input=(answer or "").encode(), stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE)
         output = result.stdout.decode("utf-8-sig", errors="replace")
         error = result.stderr.decode("utf-8-sig", errors="replace")
@@ -81,6 +98,153 @@ class UninstallCases:
 
     def agents(self):
         return {agent: snapshot(agent) for agent in (self.default, self.pi, self.seep)}
+
+    def setup_helper(self):
+        self.calls = self.root / "calls.jsonl"
+        self.helper = Path(self.command[-1]).with_name("install_receipt.py")
+        self.helper.write_text(MOCK_HELPER, encoding="utf-8")
+        self.env.update(SEEP_AGENT_DIR=self.seep.name, PI_CODING_AGENT_DIR=str(self.pi),
+                        CALLS=str(self.calls), PREVIEW="owned (one) [A]\nempty folder")
+
+    def setup_receipt(self):
+        self.setup_helper()
+        self.receipt = self.seep / ".seep-install-receipt.json"
+        self.receipt.write_text(json.dumps({
+            "schema_version": 1, "scope": "pi", "root": os.path.normcase(str(self.seep.resolve())),
+            "entries": {"owned (one) [A]": {"kind": "dir"}, "empty folder": {"kind": "dir"}},
+        }), encoding="utf-8")
+        for name in ("owned (one) [A]", "empty folder", "backup-old"):
+            (self.seep / name).mkdir()
+        (self.seep / "mcp.json").write_bytes(b'{"mcpServers":{"seep":{"args":["seep_mcp_server.py"]}}}')
+        (self.seep / "settings.json").write_bytes(b'{"packages":["npm:pi-open-tui"]}')
+        (self.seep / "tools.json").write_bytes(b'{}')
+        self.before_receipt = self.agents()
+
+    def helper_calls(self):
+        calls = [json.loads(line) for line in self.calls.read_text(encoding="utf-8").splitlines()]
+        self.calls.unlink()
+        return calls
+
+    def check_calls(self, *options, apply=False):
+        calls = self.helper_calls()
+        self.assertEqual(len(calls), 2 if apply else 1, calls)
+        for index, args in enumerate(calls):
+            self.assertEqual(args[:2], ["remove", "--agent"])
+            self.assertTrue(Path(args[2]).is_absolute())
+            self.assertEqual(Path(args[2]), self.seep)
+            self.assertEqual(args[3:], list(options) + (["--apply"] if index else []))
+        self.assertEqual(self.agents(), self.before_receipt)
+
+    def test_recovery_journal_routes_preview_and_apply_to_helper(self):
+        self.setup_helper()
+        before = self.agents()
+        for name in ("backup-pi-abcdef012345", "renamed (copy) [A]"):
+            backup = self.caller / name
+            backup.mkdir()
+            (backup / ".seep-recovery.json").write_bytes(b'{}')
+            (backup / "personal.bin").write_bytes(b"must not be copied")
+            for dry in (True, False):
+                with self.subTest(backup=name, dry=dry):
+                    flags = [self.dry] if dry else []
+                    self.invoke(*flags, self.restore, name + "/")
+                    call, = self.helper_calls()
+                    self.assertEqual(call[:2], ["recover", "--agent"])
+                    self.assertEqual(Path(call[2]), self.seep)
+                    self.assertEqual(call[3], "--backup")
+                    self.assertEqual(Path(call[4]), backup)
+                    self.assertEqual(call[5:], [] if dry else ["--apply"])
+                    self.assertEqual(self.agents(), before)
+
+    def test_recovery_missing_journal_stops_all_new_backup_names(self):
+        self.setup_helper()
+        before = self.agents()
+        for scope in ("pi", "uninstall", "kettu-bot"):
+            backup = self.caller / ("backup-" + scope + "-012345abcdef")
+            backup.mkdir()
+            (backup / "personal.bin").write_bytes(b"must not be copied")
+            with self.subTest(scope=scope):
+                self.invoke(self.restore, backup.name, invalid=True)
+                self.invoke(self.dry, self.restore, backup.name, invalid=True)
+                self.assertFalse(self.calls.exists())
+                self.assertEqual(self.agents(), before)
+
+    def test_recovery_failure_never_copies_journal_or_payload(self):
+        self.setup_receipt()
+        backup = self.caller / "backup-uninstall-012345abcdef"
+        backup.mkdir()
+        journal = backup / ".seep-recovery.json"
+        journal.write_bytes(b'{')
+        (backup / "personal.bin").write_bytes(b"must not be copied")
+        self.env["RECOVER_CODE"] = "9"  # Simulate the helper rejecting the journal.
+        self.invoke(self.restore, str(backup), invalid=True)
+        call, = self.helper_calls()
+        self.assertEqual(call[0], "recover")
+        self.assertEqual(self.agents(), self.before_receipt)
+        self.helper.unlink()
+        self.invoke(self.restore, str(backup), invalid=True)
+        self.assertEqual(self.agents(), self.before_receipt)
+        journal.unlink()
+        journal.mkdir()
+        self.invoke(self.restore, str(backup), invalid=True)
+        self.assertEqual(self.agents(), self.before_receipt)
+
+    def test_receipt_preview_and_keep_options(self):
+        self.setup_receipt()
+        skills = "-KeepSkills" if self.ps else "--keep-skills"
+        prompts = "-KeepPrompts" if self.ps else "--keep-prompts"
+        output = self.invoke(self.dry, self.yes, skills)
+        self.assertIn("owned (one) [A]", output)
+        self.assertIn("empty folder", output)
+        self.assertNotIn("lab-mode.flag", output)
+        self.check_calls("--keep-skills")
+        self.invoke(self.yes, skills, prompts, "-Purge" if self.ps else "--purge")
+        self.check_calls("--keep-skills", "--keep-prompts", apply=True)
+
+    def test_receipt_interactive_confirmation_and_empty_preview(self):
+        self.setup_receipt()
+        self.invoke(answer="no\n")
+        self.check_calls()
+        self.invoke(answer="yes\n")
+        self.check_calls(apply=True)
+        self.env["PREVIEW"] = ""
+        self.invoke(self.yes)
+        self.check_calls()
+
+    def test_receipt_errors_never_run_legacy_cleanup(self):
+        self.setup_receipt()
+        self.env["PREVIEW_CODE"] = "7"  # Partial stdout followed by failure.
+        self.invoke(self.yes, invalid=True)
+        self.check_calls()
+        self.env.update(PREVIEW_CODE="0", APPLY_CODE="8")
+        self.invoke(self.yes, invalid=True)
+        self.check_calls(apply=True)
+        self.helper.unlink()
+        self.invoke(self.yes, invalid=True)
+        self.assertEqual(self.agents(), self.before_receipt)
+
+    def test_invalid_receipt_type_stops_before_legacy_cleanup(self):
+        self.setup_receipt()
+        self.receipt.unlink()
+        self.receipt.mkdir()
+        before = self.agents()
+        self.invoke(self.yes, invalid=True)
+        self.assertFalse(self.calls.exists())
+        self.assertEqual(self.agents(), before)
+
+    def test_legacy_keeps_same_name_skill_and_unlisted_children(self):
+        self.env.update(SEEP_AGENT_DIR=self.seep.name)
+        source = self.prompts.parent / "skill/demo"
+        installed = self.seep / "skills/demo"
+        for folder in (source, installed):
+            folder.mkdir(parents=True)
+            (folder / "example.txt").write_bytes(b"same")
+        (installed / "personal.txt").write_bytes(b"local")
+        before = snapshot(installed)
+        self.assertNotIn("demo", self.invoke(self.dry))
+        self.invoke(self.yes)
+        self.assertEqual(snapshot(installed), before)
+        backup, = self.seep.glob("backup-uninstall-*")
+        self.assertEqual(set(snapshot(backup)), {Path("lab-mode.flag")})
 
     def round_trip(self, selected):
         before = self.agents()
