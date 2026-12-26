@@ -32,8 +32,6 @@ $provider = $drive = $null
 $AgentDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath(
     $AgentDir, [ref]$provider, [ref]$drive)
 if ($provider.Name -ne 'FileSystem') { throw 'Agent 目录必须是文件系统路径' }
-$SkillsDir = Join-Path $AgentDir 'skills'
-$ExtDir    = Join-Path $AgentDir 'extensions'
 
 function Write-Ok($m)   { Write-Host "    [OK] $m" -ForegroundColor Green }
 function Write-Warn($m) { Write-Host "    [!!] $m" -ForegroundColor Yellow }
@@ -154,16 +152,24 @@ function Invoke-ConfigGuard([switch]$Apply) {
     if ($LASTEXITCODE -ne 0 -or $result -ne 'OK') { throw 'Pi 配置保护失败，请检查 mcp.json 和 settings.json。' }
 }
 
-# 首先校验两个原件，冲突时连备份和安装目录也不创建。
-Invoke-ConfigGuard
-
-# ---------------------------------------------------------------- 1. 目录与备份
-foreach ($d in @($AgentDir, $SkillsDir, $ExtDir)) {
-    if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
+function Invoke-FileGuard([switch]$Check) {
+    $ErrorActionPreference = 'Stop'
+    $helper = Join-Path $ScriptDir 'install_receipt.py'
+    $options = @()
+    if ($Check) { $options += '--check' }
+    $result = & $configPython -IB $helper pi --agent $AgentDir --source $ToolDir @options
+    if ($LASTEXITCODE -ne 0 -or $result -isnot [string] -or $result -cne 'OK') {
+        throw 'Pi 普通文件保护失败，已停止安装。'
+    }
 }
 
+# 两项预检都通过后才创建备份和写入配置。
+Invoke-FileGuard -Check
+Invoke-ConfigGuard
+
+# ---------------------------------------------------------------- 1. 配置备份与合并
 $backup = Join-Path $AgentDir ("backup-" + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
-$needBackup = @('SYSTEM.md', 'AGENTS.md', 'mcp.json', 'settings.json')
+$needBackup = @('mcp.json', 'settings.json')
 $hasOld = $false
 foreach ($f in $needBackup) {
     if (Test-Path -LiteralPath (Join-Path $AgentDir $f)) { $hasOld = $true; break }
@@ -184,50 +190,11 @@ if ($hasOld) {
 Invoke-ConfigGuard -Apply
 Write-Ok 'mcp.json 与 settings.json 校验及合并完成'
 
-# ---------------------------------------------------------------- 2. Skill 同步
-$srcSkills = Join-Path $ToolDir 'skill'
-if (Test-Path $srcSkills) {
-    foreach ($s in (Get-ChildItem $srcSkills -Directory)) {
-        if ($s.Name -eq 'safe-skills') {
-            foreach ($sub in (Get-ChildItem $s.FullName -Directory)) {
-                $dst = Join-Path $SkillsDir $sub.Name
-                if (Test-Path -LiteralPath $dst) { Remove-Item -LiteralPath $dst -Recurse -Force }
-                Copy-Item $sub.FullName $dst -Recurse -Force
-            }
-            Write-Ok "safe-skills 5 组 -> $SkillsDir"
-        } elseif ($s.Name -ne 'update') {
-            $dst = Join-Path $SkillsDir $s.Name
-            if (Test-Path -LiteralPath $dst) { Remove-Item -LiteralPath $dst -Recurse -Force }
-            Copy-Item $s.FullName $dst -Recurse -Force
-            Write-Ok "skill: $($s.Name)"
-        }
-    }
-} else { Write-Warn "未找到 $srcSkills" }
+# ---------------------------------------------------------------- 2. 技能、提示词和扩展
+Invoke-FileGuard
+Write-Ok 'Pi 普通文件保护完成'
 
-# ---------------------------------------------------------------- 3. 提示词 + 扩展
-$srcPrompt = Join-Path $ToolDir 'prompts'
-$srcSystem = Join-Path $srcPrompt 'SYSTEM.md'
-if (Test-Path $srcSystem) {
-    # 存为 seep-system.md 供扩展按会话动态加载，避免替换全局默认提示词污染日常对话
-    Copy-Item $srcSystem (Join-Path $AgentDir 'seep-system.md') -Force
-    $oldSystem = Join-Path $AgentDir 'SYSTEM.md'
-    if (Test-Path -LiteralPath $oldSystem) { Remove-Item -LiteralPath $oldSystem -Force }
-    Write-Ok "prompt: seep-system.md (会话按需加载)"
-}
-$srcAgents = Join-Path $srcPrompt 'AGENTS.md'
-if (Test-Path $srcAgents) {
-    Copy-Item $srcAgents (Join-Path $AgentDir 'AGENTS.md') -Force
-    Write-Ok "prompt: AGENTS.md"
-}
-$srcExt = Join-Path $srcPrompt 'extensions'
-if (Test-Path $srcExt) {
-    foreach ($f in (Get-ChildItem $srcExt -Filter '*.ts')) {
-        Copy-Item $f.FullName (Join-Path $ExtDir $f.Name) -Force
-        Write-Ok "extension: $($f.Name)"
-    }
-}
-
-# ---------------------------------------------------------------- 4. 安装扩展包
+# ---------------------------------------------------------------- 3. 安装扩展包
 if (-not $SkipPackages) {
     $pi = Get-Command pi -ErrorAction SilentlyContinue
     if ($pi) {

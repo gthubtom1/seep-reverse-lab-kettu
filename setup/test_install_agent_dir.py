@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -29,7 +30,7 @@ def powershell_copies(setup):
     def write(name, content):
         (setup / name).write_text(content, encoding="utf-8-sig")
 
-    # Keep candidate discovery up to PATH lookup. Never execute an interpreter.
+    # Stop before PATH lookup. Only the copied file guard runs under the test interpreter.
     main = source("install.ps1")
     write("install.ps1", main[:main.index("$pyOnPath =")] + r'''
     Check-Candidates $pyCands
@@ -48,8 +49,13 @@ exit 0
 }
 ''' + section(pi, '$savedSeepDir =', '# 挂载核心') + r'''
 Resolve-SeepPython
-if ($env:FAIL_PI) { throw 'simulated Pi failure' }
-''' + section(pi, '$srcSkills =', '$srcPrompt =') + pi[pi.index('if (-not $SkipPackages)'):])
+$configPython = $env:TEST_PYTHON
+function Fail-Apply { $global:LASTEXITCODE = 7; 'OK' }
+function Invoke-ConfigGuard([switch]$Apply) {
+    Check-Root
+    if ($Apply -and $env:FAIL_PI) { $script:configPython = 'Fail-Apply' }
+}
+''' + pi[pi.index('function Invoke-FileGuard'):])
 
     # Change location before all other steps, after the entry point chose its root.
     write("extract-deps.ps1", 'Check-Root\nSet-Location -LiteralPath $PSScriptRoot\nexit 0')
@@ -104,9 +110,13 @@ def bash_copy(setup):
         '[[ "$AGENT_DIR" -ef "$EXPECTED" ]]',
         'if [[ -n "${NO_VENV:-}" ]]; then [[ -z "$PY_BIN" ]]; exit; fi',
         '[[ "$PY_BIN" -ef "$EXPECTED/seep-venv/bin/python" ]]',
-        'ROOT="$PWD"', 'merge_py=stub',
+        'ROOT="$PWD/copy here"', 'SCRIPT_DIR="$ROOT/setup"', 'TOOL_DIR="$ROOT/Tool"',
+        'merge_py=stub', 'err() { echo "$*" >&2; }',
+        section(source, 'protect_pi_files() {', '\n\n#'),
+        'protect_pi_files --check',
         section(source, 'MERGE_JSON=', 'MERGE_RC='),
         '[[ "$MERGE_JSON" == ok ]]',
+        'protect_pi_files',
     ])
     (setup / 'probe.sh').write_bytes(probe.encode())
 
@@ -114,6 +124,18 @@ def bash_copy(setup):
 FAKE_PYTHON = r'''#!/bin/bash
 set -eu
 [[ "$SEEP_AGENT_DIR" -ef "$EXPECTED" && "$PI_CODING_AGENT_DIR" == "$SEEP_AGENT_DIR" ]]
+if [[ "$1" == -IB ]]; then
+    [[ "$2" == "$PWD/copy here/setup/install_receipt.py" && "$3" == pi ]]
+    [[ "$4" == --agent && "$5" == "$SEEP_AGENT_DIR" && "$6" == --source && "$7" == "$PWD/copy here/Tool" ]]
+    # Check what native Python actually receives before allowing any fixture writes.
+    "$TEST_PYTHON" -IB -c '
+from pathlib import Path
+import os, sys
+assert Path(sys.argv[1]) == Path(os.environ["EXPECTED"])
+assert Path(sys.argv[2]) == Path.cwd() / "copy here/Tool"
+' "$5" "$7"
+    exec "$TEST_PYTHON" "$@"
+fi
 [[ "$6" == --target && "$7" == "$SEEP_AGENT_DIR/mcp.json" ]]
 echo ok
 '''
@@ -126,6 +148,13 @@ class InstallCases:
         self.root = Path(temp.name)
         setup = self.root / "copy here/setup"
         setup.mkdir(parents=True)
+        shutil.copyfile(SETUP / "install_receipt.py", setup / "install_receipt.py")
+        demo = setup.parent / "Tool/skill/demo"
+        demo.mkdir(parents=True)
+        (demo / "new").write_bytes(b"fixture")
+        (setup.parent / "Tool/prompts/extensions").mkdir(parents=True)
+        for name in ("SYSTEM.md", "AGENTS.md"):
+            (setup.parent / "Tool/prompts" / name).write_bytes(b"fixture")
         self.caller = self.root / "caller dir"
         profile = self.root / "profile"
         home = self.root / "home"
@@ -148,14 +177,12 @@ class InstallCases:
         self.env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR", "ComSpec", "PATHEXT")
                     if k in os.environ}
         self.env.update(HOME=str(home), USERPROFILE=str(profile), CALLER=str(self.caller),
+                        TEST_PYTHON=Path(sys.executable).as_posix(),
                         TMP=str(self.root), TEMP=str(self.root), PATH=str(self.root),
                         APPDATA=str(profile), LOCALAPPDATA=str(profile), DSH_HOME=str(self.root / "dsh"),
                         PSModuleAnalysisCachePath=str(self.root / "cache"),
                         POWERSHELL_TELEMETRY_OPTOUT="1", POWERSHELL_UPDATECHECK="Off")
         if self.ps:
-            demo = setup.parent / "Tool/skill/demo"
-            demo.mkdir(parents=True)
-            (demo / "new").write_bytes(b"fixture")
             powershell_copies(setup)
             self.command = [self.ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                             "-File", str(setup / "driver.ps1")]
@@ -176,11 +203,10 @@ class InstallCases:
                                      "install-capabilities": 1, "install-ida": 1}, output)
         for agent in self.agents:
             demo = agent / "skills/demo"
-            if self.ps and agent == expected:
+            self.assertEqual((demo / "old").read_bytes(), b"unchanged")
+            if agent == expected and (self.ps or not options.get("NO_VENV")):
                 self.assertEqual((demo / "new").read_bytes(), b"fixture")
-                self.assertFalse((demo / "old").exists())
             else:
-                self.assertEqual((demo / "old").read_bytes(), b"unchanged")
                 self.assertFalse((demo / "new").exists())
 
     def test_default(self):

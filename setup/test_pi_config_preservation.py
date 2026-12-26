@@ -32,10 +32,14 @@ class PiPreservation:
         temp = tempfile.TemporaryDirectory(dir=SETUP.parent, prefix="pi config ")
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        for directory in ("setup", "Tool/mcp", "Tool/skill", "bin", "home", "tmp"):
+        for directory in ("setup", "Tool/mcp", "Tool/skill/demo", "Tool/prompts/extensions", "bin", "home", "tmp"):
             (self.root / directory).mkdir(parents=True)
-        for name in ("install-pi.ps1", "mcp-merge.py"):
+        for name in ("install-pi.ps1", "mcp-merge.py", "install_receipt.py"):
             shutil.copyfile(SETUP / name, self.root / "setup" / name)
+        self.files = {"seep-system.md": "prompts/SYSTEM.md", "AGENTS.md": "prompts/AGENTS.md",
+                      "extensions/demo.ts": "prompts/extensions/demo.ts", "skills/demo/x": "skill/demo/x"}
+        for source in self.files.values():
+            (self.root / "Tool" / source).write_bytes(source.encode())
         (self.root / "Tool/mcp/mcp.json.template").write_bytes(encode(TEMPLATE))
         (self.root / "Tool/mcp/stub.py").write_text("raise SystemExit(91)\n", encoding="ascii")
 
@@ -49,7 +53,7 @@ class PiPreservation:
         scratch = str(self.root / "tmp")
         self.env = {key: os.environ[key] for key in ("SystemRoot", "WINDIR", "ComSpec", "PATHEXT")}
         self.env.update(
-            PATH=os.pathsep.join((str(tools), str(Path(sys.executable).parent))),
+            PATH=str(tools),
             HOME=home, USERPROFILE=home, APPDATA=home, LOCALAPPDATA=home,
             TMP=scratch, TEMP=scratch, PSModuleAnalysisCachePath=str(self.root / "tmp/cache"),
             POWERSHELL_UPDATECHECK="Off", POWERSHELL_TELEMETRY_OPTOUT="1",
@@ -78,6 +82,32 @@ class PiPreservation:
         self.assertIsInstance(settings["packages"], list)
         self.assertTrue(settings["packages"])
         return mcp, settings
+
+    def test_ordinary_files_preserve_legacy_and_unrelated_files(self):
+        agent = self.root / "ordinary files"
+        (agent / "skills/demo").mkdir(parents=True)
+        (agent / "skills/demo/personal").write_bytes(b"local")
+        (agent / "SYSTEM.md").write_bytes(b"legacy")
+        for _ in range(2):
+            self.assertEqual(self.install(agent), 0)
+            self.assertEqual((agent / "SYSTEM.md").read_bytes(), b"legacy")
+            self.assertEqual((agent / "skills/demo/personal").read_bytes(), b"local")
+            for name, source in self.files.items():
+                self.assertEqual((agent / name).read_bytes(), source.encode())
+
+    def test_file_conflict_stops_before_config_merge(self):
+        for name in self.files:
+            with self.subTest(name=name):
+                agent = Path(tempfile.mkdtemp(dir=self.root))
+                (agent / name).parent.mkdir(parents=True, exist_ok=True)
+                originals = {name: MARKER.encode(), "mcp.json": b'{}', "settings.json": b'{}'}
+                for filename, data in originals.items():
+                    (agent / filename).write_bytes(data)
+                before = set(agent.rglob("*"))
+                self.assertNotEqual(self.install(agent), 0)
+                self.assertEqual(set(agent.rglob("*")), before)
+                for filename, data in originals.items():
+                    self.assertEqual((agent / filename).read_bytes(), data)
 
     def test_merge_preserves_user_servers_and_fields(self):
         defaults, _ = self.fresh_config()
@@ -139,6 +169,7 @@ class PiPreservation:
         changed = [filename for filename, data in originals.items()
                    if not (agent / filename).is_file() or (agent / filename).read_bytes() != data]
         self.assertTrue(code != 0 and not changed, f"exit={code}, changed={changed}")
+        self.assertEqual(set(agent.iterdir()), {agent / name for name in originals})
 
     def test_invalid_json_and_duplicate_keys(self):
         for name in ("mcp.json", "settings.json"):

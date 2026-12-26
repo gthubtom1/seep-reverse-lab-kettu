@@ -7,7 +7,7 @@
 #   2. 解压离线依赖 + 赋执行权限
 #   3. 安装 Python mcp 协议库（PEP 668 兜底）
 #   4. 备份 + 安全增量合并 ~/.pi/agent/mcp.json（不再整体覆盖）
-#   5. 同步技能（先删后拷）/ 提示词 / 扩展
+#   5. 保护并同步技能 / 提示词 / 扩展
 #   6. 生成 DSH 配置（cordis.generated.yml / AGENTS.md）
 #   7. 可选：补齐外部能力包
 #
@@ -15,7 +15,7 @@
 #   · 旧版 `sed template > mcp.json` 会**整体覆盖**，用户自加 MCP 与 playwright
 #     token 直接丢失，且没有备份。现在改走 setup/mcp-merge.py：备份 + 只 upsert
 #     工作台托管的条目。
-#   · 技能同步改为「先删后拷」，避免上游删掉的文件在本地残留。
+#   · 在合并配置前预检普通文件冲突。
 #   · 补上 PEP 668 兜底，uv 托管的解释器不再必然失败。
 #
 # 用法：
@@ -42,6 +42,10 @@ case "$AGENT_DIR" in
     /*|[A-Za-z]:[/\\]*|\\\\*) ;;
     *) AGENT_DIR="$PWD/$AGENT_DIR" ;;
 esac
+# Git Bash 对含方括号的参数可能跳过自动转换，Windows Python 会把 /d/... 当作当前盘下的 d 目录。
+if [[ ( "$OSTYPE" == msys* || "$OSTYPE" == cygwin* ) && "$AGENT_DIR" == /[A-Za-z]/* ]]; then
+    AGENT_DIR="${AGENT_DIR:1:1}:${AGENT_DIR:2}"
+fi
 export SEEP_AGENT_DIR="$AGENT_DIR" PI_CODING_AGENT_DIR="$AGENT_DIR"
 
 GREEN="\033[1;32m"; RED="\033[1;31m"; YELLOW="\033[1;33m"
@@ -175,9 +179,19 @@ else
     step "3/7  安装 Python mcp 协议库（已跳过 --skip-python）"
 fi
 
+protect_pi_files() {
+    local result
+    if ! result="$("$PY_BIN" -IB "$SCRIPT_DIR/install_receipt.py" pi --agent "$AGENT_DIR" --source "$TOOL_DIR" "$@")" ||
+       [[ "${result%$'\r'}" != OK ]]; then
+        err "Pi 普通文件保护失败，已停止安装。"
+        exit 1
+    fi
+}
+
 # ---------------------------------------------------------------- 4. mcp.json 安全合并
 step "4/7  备份并安全合并 $AGENT_DIR/mcp.json"
 if [ "$SKIP_PI" = 0 ]; then
+    protect_pi_files --check
     merge_py="$SCRIPT_DIR/mcp-merge.py"
     if [ -f "$merge_py" ]; then
         MERGE_JSON="$("$PY_BIN" "$merge_py" --root "$ROOT" --python "$PY_BIN"             --target "$AGENT_DIR/mcp.json" --json 2>&1)"
@@ -189,11 +203,11 @@ if [ "$SKIP_PI" = 0 ]; then
         else
             warn "mcp.json 合并失败："
             echo "$MERGE_JSON" | sed 's/^/        /'
-            FAILED+=("mcp-merge")
+            exit 1
         fi
     else
-        warn "缺少 setup/mcp-merge.py，无法安全合并；跳过（未覆盖你现有的 mcp.json）"
-        FAILED+=("mcp-merge-missing")
+        err "缺少 setup/mcp-merge.py，已停止安装。"
+        exit 1
     fi
 else
     info "已跳过 --skip-pi"
@@ -202,57 +216,8 @@ fi
 # ---------------------------------------------------------------- 5. 技能与提示词
 if [ "$SKIP_PI" = 0 ]; then
     step "5/7  同步技能 / 提示词 / 扩展"
-    mkdir -p "$AGENT_DIR/skills" "$AGENT_DIR/extensions" || FAILED+=("pi-directories")
-
-    for s in "$TOOL_DIR/skill/"*; do
-        [ -d "$s" ] || continue
-        sname="$(basename "$s")"
-        [ "$sname" = "update" ] && continue
-        if [ "$sname" = "safe-skills" ]; then
-            for sub in "$s/"*; do
-                [ -d "$sub" ] || continue
-                dst="$AGENT_DIR/skills/$(basename "$sub")"
-                if rm -rf "$dst" && cp -r "$sub" "$dst"; then
-                    ok "skill: $(basename "$sub")"
-                else
-                    FAILED+=("skill:$(basename "$sub")")
-                fi
-            done
-        else
-            dst="$AGENT_DIR/skills/$sname"
-            if rm -rf "$dst" && cp -r "$s" "$dst"; then
-                ok "skill: $sname"
-            else
-                FAILED+=("skill:$sname")
-            fi
-        fi
-    done
-
-    if [ -f "$TOOL_DIR/prompts/SYSTEM.md" ]; then
-        if cp "$TOOL_DIR/prompts/SYSTEM.md" "$AGENT_DIR/seep-system.md"; then
-            rm -f "$AGENT_DIR/SYSTEM.md" 2>/dev/null || true
-            ok "prompt: seep-system.md（会话按需加载）"
-        else
-            FAILED+=("prompt:seep-system.md")
-        fi
-    fi
-    if [ -f "$TOOL_DIR/prompts/AGENTS.md" ]; then
-        if cp "$TOOL_DIR/prompts/AGENTS.md" "$AGENT_DIR/AGENTS.md"; then
-            ok "prompt: AGENTS.md"
-        else
-            FAILED+=("prompt:AGENTS.md")
-        fi
-    fi
-    if [ -d "$TOOL_DIR/prompts/extensions" ]; then
-        for f in "$TOOL_DIR/prompts/extensions/"*.ts; do
-            [ -f "$f" ] || continue
-            if cp "$f" "$AGENT_DIR/extensions/"; then
-                ok "extension: $(basename "$f")"
-            else
-                FAILED+=("extension:$(basename "$f")")
-            fi
-        done
-    fi
+    protect_pi_files
+    ok "Pi 普通文件保护完成"
 else
     step "5/7  同步技能 / 提示词 / 扩展（已跳过 --skip-pi）"
 fi
