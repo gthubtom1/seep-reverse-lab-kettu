@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from contextlib import ExitStack, contextmanager
 import hashlib
 import json
@@ -104,20 +105,37 @@ def owned_name(scope, name, row):
     return name in ('AGENTS.md', 'seep-system.md', 'seep-inventory/tool_inventory.py') and row != DIR
 
 
+def config_receipt(doc, scope):
+    # A v1 receipt claims only ordinary files. Never adopt existing settings on upgrade.
+    fields = {'schema_version', 'scope', 'root', 'entries'}
+    if doc.get('schema_version') == 1 and set(doc) == fields:
+        return {}
+    groups = doc.get('config')
+    if (doc.get('schema_version') != 2 or scope != 'pi' or set(doc) != fields | {'config'}
+            or not isinstance(groups, dict) or not groups or groups.keys() - {'mcpServers', 'packages'}):
+        raise ValueError('invalid configuration receipt')
+    for hashes in groups.values():
+        if (not isinstance(hashes, list) or not hashes
+                or not all(isinstance(h, str) and re.fullmatch('[0-9a-f]{64}', h) for h in hashes)
+                or len(hashes) != len(set(hashes))):
+            raise ValueError('invalid configuration fingerprints')
+    return groups
+
+
 def read_receipt(root, scope):
     path = root / RECEIPT
     if inspect(path) is None:
-        return {}
+        return {}, {}
     return parse_receipt(path, root, scope)
 
 
 def parse_receipt(path, root, scope):
     doc = json.loads(path.read_text(encoding='utf-8-sig'), object_pairs_hook=unique)
-    if (not isinstance(doc, dict) or set(doc) != {'schema_version', 'scope', 'root', 'entries'}
-            or type(doc['schema_version']) is not int or doc['schema_version'] != 1
-            or doc['scope'] != scope or doc['root'] != canonical(root)
-            or not isinstance(doc['entries'], dict)):
+    if (not isinstance(doc, dict) or type(doc.get('schema_version')) is not int
+            or doc.get('scope') != scope or doc.get('root') != canonical(root)
+            or not isinstance(doc.get('entries'), dict)):
         raise ValueError(f'invalid receipt or root: {path}')
+    groups = config_receipt(doc, scope)
     names = set()
     for name, row in doc['entries'].items():
         if (not owned_name(scope, name, row) or name.casefold() in names
@@ -128,7 +146,7 @@ def parse_receipt(path, root, scope):
         for parent in Path(name).parents:
             if doc['entries'].get(parent.as_posix(), DIR) != DIR:
                 raise ValueError(f'not a directory in receipt: {parent}')
-    return doc['entries']
+    return doc['entries'], groups
 
 
 def walk(source):
@@ -270,7 +288,7 @@ def recover(args):
                 expect(backup / name, row['before'])
                 parse_receipt(backup / name, root, args.scope)
         elif args.scope == 'pi' and name in ('mcp.json', 'settings.json'):
-            allowed = (backup.name.startswith('backup-pi-') or
+            allowed = (backup.name.startswith(('backup-pi-', 'backup-uninstall-')) or
                        (name == 'mcp.json' and backup.name.startswith('backup-kettu-bot-')))
             allowed = allowed and DIR not in row.values() and row['after'] is not None
         else:
@@ -329,9 +347,9 @@ class Batch:
             self.changes[root][name] = (value, {'before': before, 'after': after})
         return after
 
-    def managed(self, root, scope, sources, refresh=lambda name: True):
+    def managed(self, root, scope, sources, refresh=lambda name: True, configure=None):
         previous = inspect(root / RECEIPT)
-        entries = read_receipt(root, scope)
+        entries, groups = read_receipt(root, scope)
         names = {key.casefold(): key for key in entries}
         active = set()
         for name, value in sources:
@@ -355,7 +373,9 @@ class Batch:
             entries[name] = self.put(root, name, value, old)
         # A partial installer may only retire files in the components it supplied.
         self.retire(root, entries, lambda key: key not in active and refresh(key))
-        self.receipt(root, scope, entries, previous)
+        if configure:
+            configure(groups)
+        self.receipt(root, scope, entries, previous, groups)
 
     def retire(self, root, entries, selected):
         removed = set()
@@ -371,9 +391,27 @@ class Batch:
             self.put(root, name, None, entries.pop(name))
             removed.add(path)
 
-    def receipt(self, root, scope, entries, previous):
+    def receipt(self, root, scope, entries, previous, groups):
         doc = {'schema_version': 1, 'root': canonical(root), 'scope': scope, 'entries': entries}
+        if groups:
+            doc.update(schema_version=2, config=groups)
         self.put(root, RECEIPT, encode(doc), previous)
+
+    def add_config(self, root, path, old, new, groups, parser):
+        # Record only actual additions, never a whole JSON file, user settings or secrets.
+        field = 'mcpServers' if path.name == 'mcp.json' else 'packages'
+        empty = {} if field == 'mcpServers' else []
+        before = parser(old.decode('utf-8-sig')).get(field, empty) if old is not None else empty
+        after = parser(new.decode('utf-8'))[field]
+        if field == 'mcpServers':
+            additions = [(key, value) for key, value in after.items() if key not in before]
+        else:
+            if after[:len(before)] != before:
+                raise ValueError('unexpected changes to existing packages')
+            additions = after[len(before):]
+        if additions:
+            groups[field] = sorted(set(groups.get(field, [])) | {item_hash(field, v) for v in additions})
+        self.put(root, path.name, new, fingerprint(old))
 
     def prepare(self, root, items, created):
         backup = self.backups[root]
@@ -468,7 +506,7 @@ def add_shared(batch, source, target, manifest, backup):
     target = batch.add_root(target, backup, 'shared')
     files = list(shared_items(source))
     names = [name for name, _ in files if '/' not in name]
-    old = read_receipt(target, 'shared')
+    old, _ = read_receipt(target, 'shared')
     for name in names:
         if inspect(target / name) is not None and name not in old:
             raise ValueError(f'unmanaged shared directory: {name}')
@@ -492,12 +530,75 @@ def install_shared(source, target, manifest, backup_root):
     return result
 
 
-def plan_config(batch, root, source=None, interpreter=None):
+def item_hash(field, value):
+    return hashlib.sha256(encode([field, value])).hexdigest()
+
+
+def remove_config(batch, root, groups, args):
+    if not groups:
+        return []
+    config = runpy.run_path(str(Path(__file__).with_name('mcp-merge.py')))
+    preview = []
+    for field, name, keep in [('mcpServers', 'mcp.json', args.keep_mcp),
+                              ('packages', 'settings.json', args.keep_packages)]:
+        if keep or field not in groups:
+            continue
+        path = root / name
+        previous = inspect(path)
+        # An uninstall relinquishes all selected claims, even if the user edited
+        # or removed an item. A later identical user addition must stay theirs.
+        claimed = groups.pop(field)
+        if previous is None:
+            preview.append(f'{RECEIPT}: release {field} ({len(claimed)})')
+            continue
+        raw = config['read_target'](path)
+        if raw is None or fingerprint(raw) != previous:
+            raise ValueError(f'configuration changed: {name}')
+        if field == 'mcpServers':
+            doc = config['parse_config'](raw.decode('utf-8-sig'))
+            values = list(doc.get(field, {}).items())
+        else:
+            doc = config['parse_object'](raw.decode('utf-8-sig'))
+            config['merge_packages'](doc, [])  # validate without adding packages
+            values = doc.get(field, [])
+        if any(k != field and k.casefold() == field.casefold() for k in doc):
+            raise ValueError(f'ambiguous configuration: {name}')
+        hashes = [item_hash(field, v) for v in values]
+        # A duplicate could be a manually added copy. Leave both untouched.
+        counts = Counter(hashes)
+        remove = {h for h in claimed if counts[h] == 1}
+        if len(remove) != len(claimed):
+            preview.append(f'{RECEIPT}: release {field} ({len(claimed) - len(remove)})')
+        if not remove:
+            continue
+        kept = [v for v, h in zip(values, hashes) if h not in remove]
+        doc[field] = dict(kept) if field == 'mcpServers' else kept
+        batch.put(root, name, encode(doc), previous)
+        for i, (value, h) in enumerate(zip(values, hashes)):
+            if h in remove:
+                label = json.dumps(value[0], ensure_ascii=True) if field == 'mcpServers' else str(i)
+                preview.append(f'{name}: {field}[{label}]')
+    return preview
+
+
+def install_config(args):
+    root = directory(args.agent)
+    previous = inspect(root / RECEIPT)
+    entries, groups = read_receipt(root, 'pi')
+    batch = Batch()
+    batch.add_root(root, root / ('backup-pi-' + uuid.uuid4().hex[:12]))
+    plan_config(batch, root, groups)
+    if batch.changes[root]:
+        batch.receipt(root, 'pi', entries, previous, groups)
+        batch.commit()
+
+
+def plan_config(batch, root, groups, source=None, interpreter=None):
     config = runpy.run_path(str(Path(__file__).with_name('mcp-merge.py')))
     if interpreter is None:
         defaults = config['parse_config'](sys.stdin.buffer.read().decode('utf-8-sig'), template=True)
         for path, old, data in config['plan_pi_files'](root, defaults):
-            batch.put(root, path.name, data, fingerprint(old))
+            batch.add_config(root, path, old, data, groups, config['parse_object'])
         return
     # The Bash route manages only the entries selected by the original CLI.
     ida = os.environ.get('SEEP_IDA_ROOT')
@@ -510,7 +611,7 @@ def plan_config(batch, root, source=None, interpreter=None):
     current = config['parse_config'](old.decode('utf-8-sig')) if old is not None else {}
     merged, _ = config['merge'](current, template, ida)
     if merged is not current:
-        batch.put(root, 'mcp.json', encode(merged), fingerprint(old))
+        batch.add_config(root, root / 'mcp.json', old, encode(merged), groups, config['parse_object'])
 
 
 def install_staged(args):
@@ -525,15 +626,14 @@ def install_staged(args):
     tag = uuid.uuid4().hex[:12]
     batch.add_root(agent, agent / ('backup-kettu-bot-' + tag))
     batch.managed(agent, 'pi', walk(stage / 'pi'),
-                  lambda name: name.startswith('extensions/'))
+                  lambda name: name.startswith('extensions/'),
+                  configure=lambda groups: plan_config(batch, agent, groups))
     if args.shared:
         manifest = state / 'state/shared-skills-manifest.json'
         result = add_shared(batch, args.source, args.shared, manifest, state / 'backups/shared-skills' / tag)
         directory(stage / 'state')
         with (stage / 'state' / manifest.name).open('xb') as output:
             output.write(encode(result))
-    # Configuration is merged with the current user data, never claimed as an owned file.
-    plan_config(batch, agent)
     batch.add_root(state / 'state', state / 'backups/state' / tag, 'state')
     for name, value in walk(stage / 'state'):
         if name not in STATE_FILES or value == DIR:
@@ -570,11 +670,14 @@ def install_pi(args):
     batch.add_root(root, root / ('backup-pi-' + uuid.uuid4().hex[:12]))
     skills = inspect(source / 'skill') == DIR
     extensions = inspect(source / 'prompts') == DIR and inspect(source / 'prompts/extensions') == DIR
+    def configure(groups):
+        if args.defaults or args.template_python:
+            plan_config(batch, root, groups, source, args.template_python)
+
     batch.managed(root, 'pi', pi_items(source), lambda name:
                   (skills and name.startswith('skills/')) or
-                  (extensions and name.startswith('extensions/') and name.count('/') == 1 and name.endswith('.ts')))
-    if args.defaults or args.template_python:
-        plan_config(batch, root, source, args.template_python)
+                  (extensions and name.startswith('extensions/') and name.count('/') == 1 and name.endswith('.ts')),
+                  configure=configure)
     if not args.check:
         batch.commit()
 
@@ -584,7 +687,7 @@ def remove_owned(args):
     receipt = inspect(root / RECEIPT)
     if not receipt:
         raise ValueError('missing installation receipt')
-    entries = read_receipt(root, args.scope)
+    entries, groups = read_receipt(root, args.scope)
     batch = Batch()
     batch.add_root(root, root / ('backup-uninstall-' + uuid.uuid4().hex[:12]), args.scope)
 
@@ -594,11 +697,13 @@ def remove_owned(args):
         return not args.keep_prompts
 
     batch.retire(root, entries, selected)
-    if batch.changes[root]:
-        for name in batch.changes[root]:
-            print(name)
+    files = list(batch.changes[root])
+    preview = files + remove_config(batch, root, groups, args)
+    if preview:
+        for item in preview:
+            print(item)
         if args.apply:
-            batch.receipt(root, args.scope, entries, receipt)
+            batch.receipt(root, args.scope, entries, receipt, groups)
             batch.commit()
 
 
@@ -612,11 +717,15 @@ def main():
     config = pi.add_mutually_exclusive_group()
     config.add_argument('--defaults', action='store_true')
     config.add_argument('--template-python')
+    update = commands.add_parser('config')
+    update.add_argument('--agent', required=True, type=Path)
     remove = commands.add_parser('remove')
     remove.add_argument('--agent', required=True, type=Path)
     remove.add_argument('--scope', choices=['pi', 'shared'], default='pi')
     remove.add_argument('--keep-skills', action='store_true')
     remove.add_argument('--keep-prompts', action='store_true')
+    remove.add_argument('--keep-mcp', action='store_true')
+    remove.add_argument('--keep-packages', action='store_true')
     remove.add_argument('--apply', action='store_true')
     recovery = commands.add_parser('recover')
     recovery.add_argument('--agent', required=True, type=Path)
@@ -637,7 +746,9 @@ def main():
         if args.command == 'remove':
             remove_owned(args)
             return 0
-        if args.command == 'pi':
+        if args.command == 'config':
+            install_config(args)
+        elif args.command == 'pi':
             install_pi(args)
         else:
             if bool(args.shared) != bool(args.source):
