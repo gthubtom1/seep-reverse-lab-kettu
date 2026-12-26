@@ -55,7 +55,7 @@ python -IB setup/verify.ps1      # PowerShell；工作台体检，READY/❌
 | --- | --- | --- |
 | `INSTALL-KETTU.md` = `setup/kettu-bot/README.md`（字节一致） | **现状**：五步换机、参数、验收、旧部署升级、恢复 | 安装/换机/排查 |
 | `fork/README.md` | **现状**：台账与合并前比对的做法 | 跟随上游 |
-| `fork/changes.json` | **现状**：45 个编号、70 条路径，每个改动的目的/归属/退役条件 | 想知道“我们改了什么” |
+| `fork/changes.json` | **现状**：47 个编号、72 条路径（截至本文），每个改动的目的/归属/退役条件 | 想知道“我们改了什么” |
 | `fork/history/V11-DELIVERY.md` | **现状**：C1–C6 实测证据、未测项、回退方式 | 验收/回退 |
 | `fork/history/V10-local.md` | **历史**：V10 候选的“不予签收”结论（当时缺 #09） | 只作历史；#09 已在 V11 修好 |
 | `fork/history/HANDOFF.template.md` | 模板 | 写新交接时用 |

@@ -31,7 +31,7 @@ python -IB fork/accept.py
 退出码 **0**，`commit=6e9f1707cac7`，`dirty=false`，`state_changed=false`，`source_issues=[]`，`review=[]`。
 16 组共 **384 项通过**，失败/跳过/超时均为 0。
 
-台账自检 `python -IB fork/check.py --local HEAD --json` 退出 **10**（`inventory_only`），`unregistered`、`missing_registered`、`review` 均为空，44 个编号。
+台账自检 `python -IB fork/check.py --local HEAD --json` 退出 **10**（`inventory_only`），`unregistered`、`missing_registered`、`review` 均为空，44 个编号（V11 交付时点；最新计数见 fork/STATUS.md）。
 
 ## C2 · Bash 入口（临时根，干净流程）
 
