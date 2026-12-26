@@ -19,7 +19,7 @@
 
   安全机制：
     · 默认交互确认；-Yes 跳过
-    · 删除前把受影响文件整体备份到 ~/.pi/agent/backup-uninstall-<时间戳>/
+    · 删除前备份到所选 Agent 目录的 backup-uninstall-<时间戳>/
     · -DryRun 只预览，不做任何修改
     · -Restore <备份目录> 反向恢复
 
@@ -48,7 +48,40 @@ $OutputEncoding = [System.Text.Encoding]::UTF8
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Root      = Split-Path -Parent $ScriptDir
-$AgentDir  = Join-Path $env:USERPROFILE '.pi\agent'
+
+# 按调用者的 PowerShell 位置解析，避免 .NET 文件操作使用不同的工作目录。
+function Resolve-SafeDirectory([string]$path) {
+    if ([string]::IsNullOrWhiteSpace($path) -or $path -match '^[a-z]:$') {
+        throw "目录路径无效: '$path'"
+    }
+    $provider = $drive = $null
+    $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath(
+        $path, [ref]$provider, [ref]$drive)
+    if ($provider.Name -ne 'FileSystem' -or -not [IO.Directory]::GetParent($full) -or
+        [IO.File]::Exists($full)) {
+        throw "不能使用文件或根目录: $path"
+    }
+    return $full.TrimEnd([IO.Path]::DirectorySeparatorChar)
+}
+
+$AgentDir = if ($env:SEEP_AGENT_DIR) {
+    $env:SEEP_AGENT_DIR
+} elseif ($env:PI_CODING_AGENT_DIR) {
+    $env:PI_CODING_AGENT_DIR
+} else {
+    $profileDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { $env:HOME }
+    if ([string]::IsNullOrWhiteSpace($profileDir)) { throw '无法确定用户目录' }
+    Join-Path $profileDir '.pi\agent' -ErrorAction Stop
+}
+try {
+    $AgentDir = Resolve-SafeDirectory $AgentDir
+    if ($PSBoundParameters.ContainsKey('Restore')) {
+        $Restore = Resolve-SafeDirectory $Restore
+    }
+} catch {
+    Write-Error $_
+    exit 1
+}
 $SkillsDir = Join-Path $AgentDir 'skills'
 $ExtDir    = Join-Path $AgentDir 'extensions'
 $McpJson   = Join-Path $AgentDir 'mcp.json'
@@ -69,7 +102,7 @@ function Write-Fail($m)  { Write-Host "    [FAIL] $m" -ForegroundColor Red }
 # 读取 JSON（序数比较剥 BOM，避免 .NET 文化敏感比较误判）
 # ---------------------------------------------------------------------------
 function Read-JsonFile([string]$path) {
-    if (-not (Test-Path $path)) { return $null }
+    if (-not (Test-Path -LiteralPath $path)) { return $null }
     try {
         $raw = [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8)
         if ($raw.Length -gt 0 -and [int]$raw[0] -eq 0xFEFF) { $raw = $raw.Substring(1) }
@@ -86,10 +119,10 @@ function Read-JsonFile([string]$path) {
 function Get-WorkbenchSkillNames {
     $names = @()
     $src = Join-Path $Root 'Tool\skill'
-    if (-not (Test-Path $src)) { return $names }
-    foreach ($s in (Get-ChildItem $src -Directory -ErrorAction SilentlyContinue)) {
+    if (-not (Test-Path -LiteralPath $src)) { return $names }
+    foreach ($s in (Get-ChildItem -LiteralPath $src -Directory -ErrorAction SilentlyContinue)) {
         if ($s.Name -eq 'safe-skills') {
-            foreach ($sub in (Get-ChildItem $s.FullName -Directory -ErrorAction SilentlyContinue)) {
+            foreach ($sub in (Get-ChildItem -LiteralPath $s.FullName -Directory -ErrorAction SilentlyContinue)) {
                 $names += $sub.Name
             }
         } elseif ($s.Name -ne 'update') {
@@ -122,55 +155,49 @@ function Test-McpEntryIsOurs([string]$name, $entry) {
 # 备份：把即将被删除/修改的文件整体拷进备份目录
 # ---------------------------------------------------------------------------
 function Backup-Item([string]$src, [string]$backupRoot, [string]$label) {
-    if (-not (Test-Path $src)) { return }
+    if (-not (Test-Path -LiteralPath $src)) { return }
     $dst = Join-Path $backupRoot $label
     $parent = Split-Path -Parent $dst
-    if (-not (Test-Path $parent)) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
-    try {
-        Copy-Item $src $dst -Recurse -Force -ErrorAction Stop
-        Write-Info "已备份: $label"
-    } catch {
-        Write-Warn2 "备份失败（不影响卸载）: $label"
-    }
+    [IO.Directory]::CreateDirectory($parent) | Out-Null
+    Copy-Item -LiteralPath $src -Destination $dst -Recurse -Force -ErrorAction Stop
+    Write-Info "已备份: $label"
 }
 
 # ===========================================================================
 # 模式 A：从备份恢复
 # ===========================================================================
-if ($Restore) {
+Write-Info "Agent 目录: $AgentDir"
+if ($PSBoundParameters.ContainsKey('Restore')) {
     Write-Host "`n╔══════════════════════════════════════════════════════════════╗" -ForegroundColor Magenta
     Write-Host "║   Seep Lab —— 从备份恢复                                   ║" -ForegroundColor Magenta
     Write-Host "╚══════════════════════════════════════════════════════════════╝" -ForegroundColor Magenta
 
-    if (-not (Test-Path $Restore)) {
+    if (-not (Test-Path -LiteralPath $Restore -PathType Container)) {
         Write-Fail "备份目录不存在: $Restore"
         exit 1
     }
     Write-Step "1/2  扫描备份内容"
-    $items = @(Get-ChildItem $Restore -Recurse -Force -ErrorAction SilentlyContinue)
+    $items = @(Get-ChildItem -LiteralPath $Restore -Recurse -Force -ErrorAction Stop)
     Write-Info "备份目录: $Restore"
     Write-Info "条目数: $($items.Count)"
 
     Write-Step "2/2  恢复"
     if ($DryRun) {
-        foreach ($i in $items) { Write-Info "将恢复: $($i.FullName.Substring($Restore.Length).TrimStart('\'))" }
+        foreach ($i in $items) { Write-Info "将恢复: $($i.FullName.Substring($Restore.Length + 1))" }
         Write-Warn2 '-DryRun 模式，未做任何修改'
         exit 0
     }
     $restored = 0
     foreach ($i in $items) {
-        $rel = $i.FullName.Substring($Restore.Length).TrimStart('\')
+        $rel = $i.FullName.Substring($Restore.Length + 1)
         $dst = Join-Path $AgentDir $rel
-        try {
-            if ($i.PSIsContainer) {
-                if (-not (Test-Path $dst)) { New-Item -ItemType Directory -Path $dst -Force | Out-Null }
-            } else {
-                $p = Split-Path -Parent $dst
-                if (-not (Test-Path $p)) { New-Item -ItemType Directory -Path $p -Force | Out-Null }
-                Copy-Item $i.FullName $dst -Force -ErrorAction Stop
-                $restored++
-            }
-        } catch { Write-Fail "恢复失败: $rel" }
+        if ($i.PSIsContainer) {
+            [IO.Directory]::CreateDirectory($dst) | Out-Null
+        } else {
+            [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dst)) | Out-Null
+            Copy-Item -LiteralPath $i.FullName -Destination $dst -Force -ErrorAction Stop
+            $restored++
+        }
     }
     Write-Ok "已恢复 $restored 个文件"
     Write-Info "请完全重启 Agent 会话后生效"
@@ -189,12 +216,12 @@ if ($DryRun) { Write-Warn2 'DRY-RUN 模式：只预览，不做任何修改' }
 Write-Step '1/5  盘点将要移除的内容'
 $plan = [ordered]@{}
 
-$skillNames = Get-WorkbenchSkillNames
+$skillNames = @(Get-WorkbenchSkillNames)
 $skillHits = @()
 if (-not $KeepSkills) {
     foreach ($n in $skillNames) {
         $p = Join-Path $SkillsDir $n
-        if (Test-Path $p) { $skillHits += $n }
+        if (Test-Path -LiteralPath $p -PathType Container) { $skillHits += $n }
     }
 }
 $plan['技能 (skills)'] = $skillHits
@@ -202,10 +229,10 @@ $plan['技能 (skills)'] = $skillHits
 $promptHits = @()
 if (-not $KeepPrompts) {
     foreach ($f in @('AGENTS.md', 'SYSTEM.md')) {
-        if (Test-Path (Join-Path $AgentDir $f)) { $promptHits += $f }
+        if (Test-Path -LiteralPath (Join-Path $AgentDir $f) -PathType Leaf) { $promptHits += $f }
     }
-    if (Test-Path $ExtDir) {
-        foreach ($f in (Get-ChildItem $ExtDir -Filter '*.ts' -ErrorAction SilentlyContinue)) {
+    if (Test-Path -LiteralPath $ExtDir -PathType Container) {
+        foreach ($f in (Get-ChildItem -LiteralPath $ExtDir -File -Filter '*.ts' -ErrorAction SilentlyContinue)) {
             $promptHits += "extensions/$($f.Name)"
         }
     }
@@ -231,7 +258,7 @@ if ((-not $KeepPackages) -and $setCfg -and $setCfg.packages) {
 $plan['settings packages'] = $pkgHits
 
 $flagHits = @()
-if ((-not $KeepLabFlag) -and (Test-Path $LabFlag)) { $flagHits += 'lab-mode.flag' }
+if ((-not $KeepLabFlag) -and (Test-Path -LiteralPath $LabFlag -PathType Leaf)) { $flagHits += 'lab-mode.flag' }
 $plan['实验环境标志'] = $flagHits
 
 foreach ($k in $plan.Keys) {
@@ -243,7 +270,7 @@ foreach ($k in $plan.Keys) {
 # 保护声明
 Write-Step '2/5  用户自有数据保护声明'
 foreach ($f in @('models.json', 'auth.json', 'sessions/', 'logs/')) {
-    if (Test-Path (Join-Path $AgentDir $f)) { Write-Ok "保留: $f" }
+    if (Test-Path -LiteralPath (Join-Path $AgentDir $f)) { Write-Ok "保留: $f" }
 }
 $userMcp = @()
 if ($mcpCfg -and $mcpCfg.mcpServers) {
@@ -253,8 +280,8 @@ if ($mcpCfg -and $mcpCfg.mcpServers) {
 }
 if ($userMcp.Count -gt 0) { Write-Ok "保留你自己的 MCP 条目: $($userMcp -join ', ')" }
 $userSkills = @()
-if (Test-Path $SkillsDir) {
-    foreach ($d in (Get-ChildItem $SkillsDir -Directory -ErrorAction SilentlyContinue)) {
+if (Test-Path -LiteralPath $SkillsDir) {
+    foreach ($d in (Get-ChildItem -LiteralPath $SkillsDir -Directory -ErrorAction SilentlyContinue)) {
         if ($skillNames -notcontains $d.Name) { $userSkills += $d.Name }
     }
 }
@@ -284,16 +311,11 @@ if (-not $Yes) {
 Write-Step '3/5  备份受影响文件'
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $backupRoot = Join-Path $AgentDir "backup-uninstall-$stamp"
-New-Item -ItemType Directory -Path $backupRoot -Force | Out-Null
+New-Item -ItemType Directory -Path $backupRoot -ErrorAction Stop | Out-Null
 Write-Info "备份目录: $backupRoot"
 
 foreach ($n in $skillHits)   { Backup-Item (Join-Path $SkillsDir $n) $backupRoot "skills/$n" }
-foreach ($f in @('AGENTS.md', 'SYSTEM.md')) {
-    if ($promptHits -contains $f) { Backup-Item (Join-Path $AgentDir $f) $backupRoot $f }
-}
-foreach ($f in (Get-ChildItem $ExtDir -Filter '*.ts' -ErrorAction SilentlyContinue)) {
-    if ($promptHits -contains "extensions/$($f.Name)") { Backup-Item $f.FullName $backupRoot "extensions/$($f.Name)" }
-}
+foreach ($f in $promptHits) { Backup-Item (Join-Path $AgentDir $f) $backupRoot $f }
 if ($mcpHits.Count -gt 0 -or $pkgHits.Count -gt 0) {
     Backup-Item $McpJson $backupRoot 'mcp.json'
     Backup-Item $SetJson $backupRoot 'settings.json'
@@ -303,14 +325,14 @@ if ($flagHits.Count -gt 0) { Backup-Item $LabFlag $backupRoot 'lab-mode.flag' }
 Write-Step '4/5  执行移除'
 foreach ($n in $skillHits) {
     try {
-        Remove-Item (Join-Path $SkillsDir $n) -Recurse -Force -ErrorAction Stop
+        Remove-Item -LiteralPath (Join-Path $SkillsDir $n) -Recurse -Force -ErrorAction Stop
         Write-Ok "已移除技能: $n"; $script:Removed++
     } catch { Write-Fail "移除技能失败: $n"; $script:Failed++ }
 }
 foreach ($f in $promptHits) {
     $p = Join-Path $AgentDir ($f -replace '/', '\')
     try {
-        Remove-Item $p -Force -ErrorAction Stop
+        Remove-Item -LiteralPath $p -Force -ErrorAction Stop
         Write-Ok "已移除: $f"; $script:Removed++
     } catch { Write-Fail "移除失败: $f"; $script:Failed++ }
 }
@@ -349,7 +371,7 @@ if ($pkgHits.Count -gt 0) {
 
 if ($flagHits.Count -gt 0) {
     try {
-        Remove-Item $LabFlag -Force -ErrorAction Stop
+        Remove-Item -LiteralPath $LabFlag -Force -ErrorAction Stop
         Write-Ok '已移除 lab-mode.flag（实验环境已退出）'; $script:Removed++
     } catch { Write-Fail '移除 lab-mode.flag 失败'; $script:Failed++ }
 }
@@ -411,9 +433,9 @@ if (Test-Path $dshHomeDir) {
 if ($Purge) {
     Write-Step '5/5  深度清理 (-Purge)'
     $purged = 0
-    foreach ($b in (Get-ChildItem $AgentDir -Directory -Filter 'backup-*' -ErrorAction SilentlyContinue)) {
+    foreach ($b in (Get-ChildItem -LiteralPath $AgentDir -Directory -Filter 'backup-*' -ErrorAction SilentlyContinue)) {
         if ($b.FullName -eq $backupRoot) { continue }  # 保留本次卸载备份
-        try { Remove-Item $b.FullName -Recurse -Force -ErrorAction Stop; $purged++ }
+        try { Remove-Item -LiteralPath $b.FullName -Recurse -Force -ErrorAction Stop; $purged++ }
         catch { Write-Warn2 "无法删除: $($b.Name)" }
     }
     foreach ($g in @('setup\cordis.generated.yml',

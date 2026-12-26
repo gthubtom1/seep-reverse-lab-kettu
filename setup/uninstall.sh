@@ -39,7 +39,12 @@ while [ $# -gt 0 ]; do
         --keep-packages)  KEEP_PACKAGES=1 ;;
         --keep-lab-flag)  KEEP_LAB_FLAG=1 ;;
         --purge)          PURGE=1 ;;
-        --restore)        shift; RESTORE="${1:-}" ;;
+        --restore)
+            if [ $# -lt 2 ] || [[ ! $2 =~ [^[:space:]] ]]; then
+                echo '--restore 需要备份目录' >&2
+                exit 2
+            fi
+            shift; RESTORE="$1" ;;
         -h|--help)
             sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'
             exit 0 ;;
@@ -48,9 +53,37 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-AGENT_DIR="$HOME/.pi/agent"
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || exit 1
+ROOT="$(cd "$SCRIPT_DIR/.." && pwd)" || exit 1
+
+# 在子 shell 中固定调用时的路径，保留恢复到尚未创建的 Agent 目录的能力。
+safe_directory() {
+    local path="$1"
+    [[ $path =~ [^[:space:]] && $path != *$'\n'* ]] || return 1
+    case "$path" in
+        /|\\|[A-Za-z]:|[A-Za-z]:[/\\]) return 1 ;;
+        /*|[A-Za-z]:[/\\]*|\\\\*) ;;
+        *) path="$PWD/$path" ;;
+    esac
+    if [ -d "$path" ]; then
+        path="$(cd -P -- "$path" && pwd -P)" || return 1
+    elif [ -e "$path" ]; then
+        return 1
+    fi
+    [[ -n $path && ! $path =~ ^([A-Za-z]:)?/+$ ]] || return 1
+    case "$OSTYPE" in
+        msys*|cygwin*)
+            [[ $path =~ ^/[A-Za-z]/?$ || $path =~ ^//[^/]+/[^/]+/?$ ]] && return 1 ;;
+    esac
+    printf '%s\n' "$path"
+}
+
+AGENT_DIR="${SEEP_AGENT_DIR:-${PI_CODING_AGENT_DIR:-}}"
+if [ -z "$AGENT_DIR" ]; then
+    [[ ${HOME:-} =~ [^[:space:]] ]] || { echo '无法确定用户目录' >&2; exit 1; }
+    AGENT_DIR="$HOME/.pi/agent"
+fi
+AGENT_DIR="$(safe_directory "$AGENT_DIR")" || { echo 'Agent 目录无效或指向根目录' >&2; exit 1; }
 SKILLS_DIR="$AGENT_DIR/skills"
 EXT_DIR="$AGENT_DIR/extensions"
 MCP_JSON="$AGENT_DIR/mcp.json"
@@ -153,35 +186,36 @@ PY
 # ===========================================================================
 # 模式 A：从备份恢复
 # ===========================================================================
+info "Agent 目录: $AGENT_DIR"
 if [ -n "$RESTORE" ]; then
     echo -e "\n${MAGENTA}╔══════════════════════════════════════════════════════════════╗${RESET}"
     echo -e "${MAGENTA}║   Seep Lab —— 从备份恢复                                   ║${RESET}"
     echo -e "${MAGENTA}╚══════════════════════════════════════════════════════════════╝${RESET}"
 
+    RESTORE="$(safe_directory "$RESTORE")" || { fail '备份目录无效或指向根目录'; exit 1; }
     if [ ! -d "$RESTORE" ]; then fail "备份目录不存在: $RESTORE"; exit 1; fi
 
     step "1/2  扫描备份内容"
     info "备份目录: $RESTORE"
-    COUNT=$(find "$RESTORE" -type f 2>/dev/null | wc -l | tr -d ' ')
+    COUNT=$(find "$RESTORE" -type f -print0 | tr -cd '\000' | wc -c | tr -d ' ') || exit 1
     info "文件数: $COUNT"
 
     step "2/2  恢复"
+    RESTORED=0
+    while IFS= read -r -d '' f; do
+        rel="${f#"$RESTORE"/}"
+        if [ "$DRY_RUN" = "1" ]; then
+            info "将恢复: $rel"
+            continue
+        fi
+        dst="$AGENT_DIR/$rel"
+        mkdir -p "${dst%/*}" && cp "$f" "$dst" || { fail "恢复失败: $rel"; exit 1; }
+        RESTORED=$((RESTORED+1))
+    done < <(find "$RESTORE" -type f -print0)
     if [ "$DRY_RUN" = "1" ]; then
-        while IFS= read -r f; do
-            [ -z "$f" ] && continue
-            info "将恢复: ${f#$RESTORE/}"
-        done < <(find "$RESTORE" -type f 2>/dev/null)
         warn '--dry-run 模式，未做任何修改'
         exit 0
     fi
-    RESTORED=0
-    while IFS= read -r f; do
-        [ -z "$f" ] && continue
-        rel="${f#$RESTORE/}"
-        dst="$AGENT_DIR/$rel"
-        mkdir -p "$(dirname "$dst")"
-        if cp "$f" "$dst" 2>/dev/null; then RESTORED=$((RESTORED+1)); fi
-    done < <(find "$RESTORE" -type f 2>/dev/null)
     ok "已恢复 $RESTORED 个文件"
     info "请完全重启 Agent 会话后生效"
     exit 0
@@ -297,13 +331,14 @@ fi
 step '3/5  备份受影响文件'
 STAMP="$(date +%Y%m%d-%H%M%S)"
 BACKUP_ROOT="$AGENT_DIR/backup-uninstall-$STAMP"
-mkdir -p "$BACKUP_ROOT"
+mkdir "$BACKUP_ROOT" || exit 1
 info "备份目录: $BACKUP_ROOT"
 
 backup_item() {  # backup_item <src> <rel-label>
     [ -e "$1" ] || return 0
-    mkdir -p "$BACKUP_ROOT/$(dirname "$2")"
-    cp -r "$1" "$BACKUP_ROOT/$2" 2>/dev/null && info "已备份: $2" || warn "备份失败: $2"
+    mkdir -p "$BACKUP_ROOT/$(dirname "$2")" || exit 1
+    cp -r "$1" "$BACKUP_ROOT/$2" || { fail "备份失败: $2"; exit 1; }
+    info "已备份: $2"
 }
 for n in "${SKILL_HITS[@]:-}";  do [ -n "$n" ] && backup_item "$SKILLS_DIR/$n" "skills/$n"; done
 for f in "${PROMPT_HITS[@]:-}"; do [ -n "$f" ] && backup_item "$AGENT_DIR/$f" "$f"; done
@@ -409,11 +444,10 @@ fi
 if [ "$PURGE" = "1" ]; then
     step '5/5  深度清理 (--purge)'
     PURGED=0
-    while IFS= read -r b; do
-        [ -z "$b" ] && continue
+    while IFS= read -r -d '' b; do
         [ "$b" = "$BACKUP_ROOT" ] && continue
         rm -rf "$b" 2>/dev/null && PURGED=$((PURGED+1)) || warn "无法删除: $(basename "$b")"
-    done < <(find "$AGENT_DIR" -maxdepth 1 -type d -name 'backup-*' 2>/dev/null)
+    done < <(find "$AGENT_DIR" -mindepth 1 -maxdepth 1 -type d -name 'backup-*' -print0)
     for g in setup/cordis.generated.yml Tool/scripts/compliance-relay/relay-config.json; do
         if [ -f "$ROOT/$g" ]; then
             rm -f "$ROOT/$g" 2>/dev/null && { ok "已删除生成配置: $g"; PURGED=$((PURGED+1)); }
