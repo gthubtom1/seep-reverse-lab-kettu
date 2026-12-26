@@ -19,8 +19,17 @@ $Root      = Split-Path -Parent $ScriptDir
 $ToolDir   = Join-Path $Root 'Tool'
 $ToolsDir  = Join-Path $Root 'Tool\mcp\Tool\safe'
 $KbDir     = Join-Path $Root 'Tool\mcp\Tool\reverselab\kb'
-# 允许用 SEEP_AGENT_DIR 覆盖（隔离部署 / 沙盒测试 / 自定义 agent 根目录）
-$AgentDir  = if ($env:SEEP_AGENT_DIR) { $env:SEEP_AGENT_DIR } else { Join-Path $env:USERPROFILE '.pi\agent' }
+# 与 update.ps1 一致，按调用时的工作目录解析相对路径。
+$AgentDir = if ($env:SEEP_AGENT_DIR) {
+    $env:SEEP_AGENT_DIR
+} elseif ($env:PI_CODING_AGENT_DIR) {
+    $env:PI_CODING_AGENT_DIR
+} elseif ($env:USERPROFILE) {
+    Join-Path $env:USERPROFILE '.pi\agent'
+} else {
+    Join-Path $env:HOME '.pi/agent'
+}
+$AgentDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($AgentDir)
 $ManualDir = Join-Path $Root 'MANUAL'
 $localSkills = Join-Path $ToolDir 'skill'
 
@@ -368,10 +377,11 @@ Test-CheckItem "Skill" "技能 SKILL.md 无 UTF-8 BOM（否则被 Agent 静默�
 } "存在带 BOM 的 SKILL.md，Agent 会静默跳过该技能；请运行 python setup/clean-format.py 修复" "全部无 BOM" "Tool/skill/**/SKILL.md"
 
 # 如果检测到用户本地的 Pi Agent 目录，则额外校验是否已同步部署到系统
-if (Test-Path $AgentDir) {
-    Test-ManualItem "部署" "Pi Agent 本地技能同步 (~/.pi/agent/skills/softseep)" {
-        Test-Path (Join-Path $AgentDir 'skills\softseep\SKILL.md')
-    } "已安装 Pi 但尚未部署，可运行 powershell -File setup\install-pi.ps1 完成同步" "已同步到用户主目录" "$AgentDir\skills\softseep"
+if (Test-Path -LiteralPath $AgentDir) {
+    $agentSkillDir = Join-Path $AgentDir 'skills\softseep'
+    Test-ManualItem "部署" "Pi Agent 本地技能同步 ($agentSkillDir)" {
+        Test-Path -LiteralPath (Join-Path $agentSkillDir 'SKILL.md')
+    } "已安装 Pi 但尚未部署，可运行 powershell -File setup\install-pi.ps1 完成同步" "已同步到所选 Pi Agent 目录" "$agentSkillDir"
 }
 
 # -----------------------------------------------------------------------------
@@ -389,7 +399,7 @@ $seepToolCount = if (Test-Path $seepServerPath) {
 
 Test-CheckItem "MCP" "Python 解释器可用于运行时校验 (语法 / 冒烟 / 规则同步)" {
     $null -ne $script:VerifyPython
-} "未找到可执行的 Python。若 PATH 上的 python 是商店占位别名或失效垫片，请显式设置 SEEP_PYTHON 或安装 Python 3.11+" "解释器可执行且能 import" "SEEP_PYTHON / ~/.pi/agent/seep-venv"
+} "未找到可执行的 Python。若 PATH 上的 python 是商店占位别名或失效垫片，请显式设置 SEEP_PYTHON 或安装 Python 3.11+" "解释器可执行且能 import" "SEEP_PYTHON / $(Join-Path $AgentDir 'seep-venv')"
 
 Test-CheckItem "MCP" "核心服务端脚本 (seep_mcp_server.py 语法自洽)" {
     $sp = Join-Path $ToolDir 'mcp\seep_mcp_server.py'

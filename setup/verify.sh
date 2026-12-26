@@ -9,7 +9,12 @@ ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 TOOL_DIR="$ROOT/Tool"
 SAFE_DIR="$TOOL_DIR/mcp/Tool/safe"
 KB_DIR="$TOOL_DIR/mcp/Tool/reverselab/kb"
-AGENT_DIR="$HOME/.pi/agent"
+AGENT_DIR="${SEEP_AGENT_DIR:-${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}}"
+# 按调用时的工作目录固定相对路径（兼容 Git Bash 盘符）。
+case "$AGENT_DIR" in
+    /*|[A-Za-z]:[/\\]*|\\\\*) ;;
+    *) AGENT_DIR="$PWD/$AGENT_DIR" ;;
+esac
 MANUAL_DIR="$ROOT/MANUAL"
 
 GREEN="\033[1;32m"
@@ -253,7 +258,8 @@ test_skill_no_bom() {
 check_item "Skill" "技能 SKILL.md 无 UTF-8 BOM（否则被 Agent 静默跳过）" test_skill_no_bom
 
 if [ -d "$AGENT_DIR" ]; then
-    check_optn "部署" "Pi Agent 本地技能同步 (~/.pi/agent/skills/softseep)" "可运行 ./setup/install.sh 同步" test -f "$AGENT_DIR/skills/softseep/SKILL.md"
+    # check_optn 使用 echo -e，保留 Windows 路径中的字面反斜杠。
+    check_optn "部署" "Pi Agent 本地技能同步 (${AGENT_DIR//\\/\\\\}/skills/softseep)" "可运行 ./setup/install.sh 同步" test -f "$AGENT_DIR/skills/softseep/SKILL.md"
 fi
 
 # 5. MCP 自动化服务层与底层工具
