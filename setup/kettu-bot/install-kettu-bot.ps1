@@ -13,7 +13,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$AgentDir = (Join-Path $env:USERPROFILE '.pi\agent'),
+    [ValidateNotNullOrEmpty()][string]$AgentDir,
     [string]$SharedSkillsDir = (Join-Path $env:USERPROFILE '.agents\skills'),
     [string]$StateRoot = '',
     [ValidateNotNullOrEmpty()][string]$Python = '',
@@ -32,6 +32,13 @@ function Write-Info([string]$Message) { Write-Host "    [..] $Message" -Foregrou
 function Write-Step([string]$Message) { Write-Host "`n>>> $Message" -ForegroundColor Cyan }
 
 $Repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
+if (-not $PSBoundParameters.ContainsKey('AgentDir')) {
+    $AgentDir = if ($env:SEEP_AGENT_DIR) { $env:SEEP_AGENT_DIR }
+                elseif ($env:PI_CODING_AGENT_DIR) { $env:PI_CODING_AGENT_DIR }
+                else { Join-Path $env:USERPROFILE '.pi\agent' }
+}
+if ([string]::IsNullOrWhiteSpace($AgentDir)) { throw 'Pi 目录不能为空' }
+$SharedSkillsDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($SharedSkillsDir)
 $AgentDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($AgentDir)
 $ToolDir = Join-Path $Repo 'Tool'
 $PromptDir = Join-Path $ToolDir 'prompts'
@@ -39,10 +46,8 @@ if ([string]::IsNullOrWhiteSpace($StateRoot)) {
     if ($env:LOCALAPPDATA) { $StateRoot = Join-Path $env:LOCALAPPDATA 'Seep\KettuBot\upstream-route' }
     else { $StateRoot = Join-Path $env:USERPROFILE '.seep-kettu-upstream-route' }
 }
+$StateRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($StateRoot)
 $StateDir = Join-Path $StateRoot 'state'
-$BackupRoot = Join-Path $StateRoot 'backups'
-$stamp = (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
-$piBackup = Join-Path $AgentDir ("backup-kettu-bot-" + $stamp)
 
 foreach ($required in @(
         (Join-Path $PromptDir 'SYSTEM.md'),
@@ -179,47 +184,45 @@ function Ensure-Dependencies {
     }
 }
 
-function Backup-PiItem([string]$RelativePath, [string]$BackupDir, [ref]$Created) {
-    $src = Join-Path $AgentDir $RelativePath
-    if (-not (Test-Path -LiteralPath $src)) { return }
-    if (-not $Created.Value) {
-        New-Item -ItemType Directory -Path $BackupDir -Force | Out-Null
-        $Created.Value = $true
+function Assert-PlainSource([string]$Path, [switch]$Tree) {
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        throw "安装源不能是链接：$Path"
     }
-    $dst = Join-Path $BackupDir $RelativePath
-    $parent = Split-Path -Parent $dst
-    if ($parent -and -not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
-    Copy-Item -LiteralPath $src -Destination $dst -Recurse -Force
+    if ($Tree -and $item.PSIsContainer) {
+        foreach ($child in (Get-ChildItem -LiteralPath $Path -Force)) {
+            Assert-PlainSource $child.FullName -Tree
+        }
+    }
 }
 
-function Install-PiLayer {
-    Write-Step '部署 Pi 提示词、扩展与 cmd-guard'
-    New-Item -ItemType Directory -Path $AgentDir, (Join-Path $AgentDir 'extensions') -Force | Out-Null
-    $created = $false
-    foreach ($rel in @('AGENTS.md', 'seep-system.md', 'SYSTEM.md', 'mcp.json', 'seep-inventory', 'extensions\security-audit-interceptor.ts', 'extensions\load-system-prompt.ts', 'extensions\cmd-guard')) {
-        Backup-PiItem $rel $piBackup ([ref]$created)
-    }
-    if ($created) { Write-Ok "已备份原有 Pi 文件 -> $piBackup" }
-
-    Copy-Item -LiteralPath (Join-Path $PromptDir 'SYSTEM.md') -Destination (Join-Path $AgentDir 'seep-system.md') -Force
-    Copy-Item -LiteralPath (Join-Path $PromptDir 'AGENTS.md') -Destination (Join-Path $AgentDir 'AGENTS.md') -Force
-    $oldSystem = Join-Path $AgentDir 'SYSTEM.md'
-    if (Test-Path -LiteralPath $oldSystem) { Remove-Item -LiteralPath $oldSystem -Force }
+function Prepare-PiLayer {
+    Assert-PlainSource $ToolDir
+    Assert-PlainSource $PromptDir
+    Assert-PlainSource (Join-Path $PromptDir 'SYSTEM.md')
+    Assert-PlainSource (Join-Path $PromptDir 'AGENTS.md')
+    Write-Step '准备 Pi 文件副本'
+    New-Item -ItemType Directory -Path (Join-Path $piStage 'extensions') -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $PromptDir 'SYSTEM.md') -Destination (Join-Path $piStage 'seep-system.md') -Force
+    Copy-Item -LiteralPath (Join-Path $PromptDir 'AGENTS.md') -Destination (Join-Path $piStage 'AGENTS.md') -Force
     $srcExtDir = Join-Path $PromptDir 'extensions'
-    foreach ($f in (Get-ChildItem -LiteralPath $srcExtDir -Filter '*.ts')) {
-        Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $AgentDir ('extensions\' + $f.Name)) -Force
+    Assert-PlainSource $srcExtDir
+    foreach ($f in (Get-ChildItem -LiteralPath $srcExtDir -File -Filter '*.ts')) {
+        Assert-PlainSource $f.FullName
+        Copy-Item -LiteralPath $f.FullName -Destination (Join-Path $piStage ('extensions\' + $f.Name)) -Force
     }
     Write-Ok 'prompts: seep-system.md / AGENTS.md'
     Write-Ok 'extensions: security-audit-interceptor.ts / load-system-prompt.ts'
 
     $guardSrc = Join-Path $PSScriptRoot 'pi-extensions\cmd-guard'
-    $guardDst = Join-Path $AgentDir 'extensions\cmd-guard'
-    if (Test-Path -LiteralPath $guardDst) { Remove-Item -LiteralPath $guardDst -Recurse -Force }
+    Assert-PlainSource (Join-Path $PSScriptRoot 'pi-extensions')
+    Assert-PlainSource $guardSrc -Tree
+    $guardDst = Join-Path $piStage 'extensions\cmd-guard'
     New-Item -ItemType Directory -Path $guardDst -Force | Out-Null
     Copy-Item -Path (Join-Path $guardSrc '*') -Destination $guardDst -Recurse -Force
     Write-Ok 'cmd-guard -> extensions\cmd-guard'
 
-    $agentsPath = Join-Path $AgentDir 'AGENTS.md'
+    $agentsPath = Join-Path $piStage 'AGENTS.md'
     $agents = [IO.File]::ReadAllText($agentsPath, [Text.Encoding]::UTF8)
     if ($agents -notmatch 'seep-kettu-timeout') {
         $timeoutNote = @'
@@ -241,11 +244,14 @@ function Install-PiLayer {
     if (-not $SkipInventory) {
         $invSrc = Join-Path $ToolDir 'scripts\tool_inventory.py'
         if (Test-Path -LiteralPath $invSrc) {
-            $invDir = Join-Path $AgentDir 'seep-inventory'
+            Assert-PlainSource (Join-Path $ToolDir 'scripts')
+            Assert-PlainSource $invSrc
+            $invDir = Join-Path $piStage 'seep-inventory'
             New-Item -ItemType Directory -Path $invDir -Force | Out-Null
             $invDst = Join-Path $invDir 'tool_inventory.py'
             Copy-Item -LiteralPath $invSrc -Destination $invDst -Force
-            $invRoot = (Resolve-Path -LiteralPath $AgentDir).Path
+            $invRoot = $AgentDir
+            $invDst = Join-Path $AgentDir 'seep-inventory\tool_inventory.py'
             $binding = ([ordered]@{ python = $script:KettuPython; script = $invDst; data_root = $invRoot } | ConvertTo-Json -Compress)
             $agents2 = [IO.File]::ReadAllText($agentsPath, [Text.Encoding]::UTF8)
             if ($agents2 -notmatch 'seep-kettu-inventory') {
@@ -267,7 +273,7 @@ $binding
         } else { Write-Warn '未找到 Tool/scripts/tool_inventory.py，跳过工具发现' }
     }
 
-    $systemPath = Join-Path $AgentDir 'seep-system.md'
+    $systemPath = Join-Path $piStage 'seep-system.md'
     $systemText = [IO.File]::ReadAllText($systemPath, [Text.Encoding]::UTF8)
     if ($systemText -notmatch 'seep-kettu-install') {
         $info = @"
@@ -281,18 +287,6 @@ $binding
 "@
         [IO.File]::WriteAllText($systemPath, ($systemText.TrimEnd() + "`n" + $info + "`n"), (New-Object Text.UTF8Encoding $false))
     }
-}
-
-function Install-SharedSkills {
-    if ($SkipSkills) { Write-Info '已指定 -SkipSkills，跳过共享技能'; return $null }
-    Write-Step '部署 Kettu 共享技能'
-    $helper = Join-Path $PSScriptRoot 'install_shared_skills.py'
-    $manifest = Join-Path $StateDir 'shared-skills-manifest.json'
-    $backup = Join-Path $BackupRoot 'shared-skills'
-    & $script:KettuPython -I -B $helper --source (Join-Path $ToolDir 'skill') --target $SharedSkillsDir --manifest $manifest --backup-root $backup | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw '共享技能安装失败' }
-    Write-Ok "共享技能 -> $SharedSkillsDir"
-    return $manifest
 }
 
 function Get-KettuMcpServices {
@@ -365,18 +359,16 @@ function Write-KettuMcpConfigs([System.Collections.IDictionary]$Services) {
         $cfg = ConvertTo-Json -InputObject ([ordered]@{ mcpServers = $servers }) -Depth 10 -Compress
         $addMcp[$name] = $cfg
     }
-    $addMcpPath = Join-Path $StateDir 'kettu-mcp-add.json'
+    $addMcpPath = Join-Path $stateStage 'kettu-mcp-add.json'
     [IO.File]::WriteAllText($addMcpPath, (ConvertTo-Json -InputObject $addMcp -Depth 10), (New-Object Text.UTF8Encoding $false))
-    Write-Ok "Kettu MCP 配置 -> $addMcpPath（$($services.Count) 项服务）"
-    return $addMcpPath
+    return (Join-Path $StateDir 'kettu-mcp-add.json')
 }
 
-function Invoke-ConfigGuard([System.Collections.IDictionary]$Services, [switch]$Apply) {
+function Invoke-ConfigGuard([System.Collections.IDictionary]$Services) {
     $OutputEncoding = [Text.UTF8Encoding]::new($false)
     $helper = Join-Path $Repo 'setup\mcp-merge.py'
-    $options = if ($Apply) { @('--backup-dir', $piBackup) }
     $json = ConvertTo-Json -InputObject @{ mcpServers = $Services } -Depth 10 -Compress
-    $result = $json | & $script:KettuPython -I -B $helper protect-pi $AgentDir @options
+    $result = $json | & $script:KettuPython -I -B $helper protect-pi $AgentDir
     if ($LASTEXITCODE -ne 0 -or $result -ne 'OK') { throw 'Pi 配置保护失败，请检查 mcp.json。' }
 }
 
@@ -399,58 +391,57 @@ if (-not $SkipDeps) { Ensure-Dependencies } else { Write-Info '已指定 -SkipDe
 
 $services = Get-KettuMcpServices
 if ($services.Count) { Invoke-ConfigGuard $services }
-New-Item -ItemType Directory -Path $StateDir, $BackupRoot -Force | Out-Null
-Install-PiLayer
-$manifest = Install-SharedSkills
-if ($services.Count) {
-    Invoke-ConfigGuard $services -Apply
-    Write-Ok "Pi mcp.json 已包含：$($services.Keys -join '、')"
-}
-$addMcpPath = Write-KettuMcpConfigs $services
+$stageName = 'pi-files-' + [guid]::NewGuid().ToString('N')
+$stage = Join-Path ([IO.Path]::GetTempPath()) $stageName
+$piStage = Join-Path $stage 'pi'
+$stateStage = Join-Path $stage 'state'
+$manifest = if ($SkipSkills) { $null } else { Join-Path $StateDir 'shared-skills-manifest.json' }
+$skillsStatus = if ($SkipSkills) { '已按 -SkipSkills 跳过共享技能' } else { "共享技能目录：$SharedSkillsDir" }
+$mcpNames = @($services.Keys)
+New-Item -ItemType Directory -Path $stage -ErrorAction Stop | Out-Null
+try {
+    New-Item -ItemType Directory -Path $stateStage | Out-Null
+    Prepare-PiLayer
+    $addMcpPath = Write-KettuMcpConfigs $services
 
-$mcpNames = @()
-if (Test-Path -LiteralPath $addMcpPath) {
-    $mcpObj = [IO.File]::ReadAllText($addMcpPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
-    if ($mcpObj) { $mcpNames = @($mcpObj.PSObject.Properties | ForEach-Object { $_.Name }) }
-}
+    $summary = [ordered]@{
+        route = 'kettu-bot-upstream-minimal'
+        repo_root = $Repo
+        agent_dir = $AgentDir
+        shared_skills_dir = $SharedSkillsDir
+        state_root = $StateRoot
+        python = $script:KettuPython
+        degraded = -not $script:KettuMcpReady
+        mcp_services = $mcpNames
+        node = if ($nodeCmd) { $nodeCmd.Source } else { $null }
+        installed_at = (Get-Date).ToString('s')
+        mcp_add_file = $addMcpPath
+        agent_receipt = Join-Path $AgentDir '.seep-install-receipt.json'
+        shared_receipt = if ($SkipSkills) { $null } else { Join-Path $SharedSkillsDir '.seep-install-receipt.json' }
+        shared_skills_manifest = $manifest
+        tool_inventory = if (-not (Test-Path -LiteralPath (Join-Path $piStage 'seep-inventory\tool_inventory.py') -PathType Leaf)) { $null } else { Join-Path $AgentDir 'seep-inventory\tool_inventory.py' }
+        pi_mcp = if ($mcpNames.Count) { Join-Path $AgentDir 'mcp.json' } else { $null }
+    }
+    $summaryPath = Join-Path $StateDir 'install-summary.json'
+    [IO.File]::WriteAllText((Join-Path $stateStage 'install-summary.json'), (ConvertTo-Json -InputObject $summary -Depth 10), (New-Object Text.UTF8Encoding $false))
 
-$summary = [ordered]@{
-    route = 'kettu-bot-upstream-minimal'
-    repo_root = $Repo
-    agent_dir = $AgentDir
-    shared_skills_dir = $SharedSkillsDir
-    state_root = $StateRoot
-    python = $script:KettuPython
-    degraded = -not $script:KettuMcpReady
-    mcp_services = $mcpNames
-    node = if ($nodeCmd) { $nodeCmd.Source } else { $null }
-    installed_at = (Get-Date).ToString('s')
-    mcp_add_file = $addMcpPath
-    shared_skills_manifest = $manifest
-    tool_inventory = if ($SkipInventory) { $null } else { Join-Path $AgentDir 'seep-inventory\tool_inventory.py' }
-    pi_mcp = if ($mcpNames.Count) { Join-Path $AgentDir 'mcp.json' } else { $null }
-}
-$summaryPath = Join-Path $StateDir 'install-summary.json'
-[IO.File]::WriteAllText($summaryPath, (ConvertTo-Json -InputObject $summary -Depth 10), (New-Object Text.UTF8Encoding $false))
+    $pythonStatus = if ($script:KettuMcpReady) { 'Python 可导入 mcp' } else { '降级：缺少 mcp，已按 -SkipDeps 跳过 seep 服务配置' }
+    $serviceStatus = if ($mcpNames.Count) {
+        "本次配置的服务：$($mcpNames -join '、')。已合并到 $AgentDir\mcp.json，Kettu 库里的同名服务建议保持关闭，避免重复加载。"
+    } else {
+        '本次没有可登记的服务，跳过 MCP 登记。'
+    }
 
-$skillsStatus = if ($SkipSkills) { '已按 -SkipSkills 跳过共享技能' } else { "已部署共享技能到 $SharedSkillsDir" }
-$pythonStatus = if ($script:KettuMcpReady) { 'Python 可导入 mcp' } else { '降级：缺少 mcp，已按 -SkipDeps 跳过 seep 服务配置' }
-$serviceStatus = if ($mcpNames.Count) {
-    "本次配置的服务：$($mcpNames -join '、')。已合并到 $AgentDir\mcp.json，Kettu 库里的同名服务建议保持关闭，避免重复加载。"
-} else {
-    '本次没有可登记的服务，跳过 MCP 登记。'
-}
-
-$registration = if ($mcpNames.Count) {
-    @"
+    $registration = if ($mcpNames.Count) {
+        @"
 读取 ``$addMcpPath``：键是服务名，值是可传给 Kettu 官方 ``add_mcp_server`` 的 config 字符串。
    先调用 ``mcp__kettu__list_mcp_servers`` 查看已有服务，再逐项调用：
    ``mcp__kettu__add_mcp_server({name: "<服务名>", config: "<config 字符串>"})``。
    $serviceStatus
 "@
-} else { $serviceStatus }
+    } else { $serviceStatus }
 
-$nextSteps = @"
+    $nextSteps = @"
 # Kettu 登记清单（上游最小路线）
 
 已部署 Pi 提示词与扩展。$skillsStatus。$pythonStatus。
@@ -465,8 +456,25 @@ $nextSteps = @"
 3. 以后更新：在仓库根 ``git fetch upstream && git merge upstream/main``，再重跑：
    ``powershell -ExecutionPolicy Bypass -File setup\kettu-bot\install-kettu-bot.ps1``
 "@
-$nextPath = Join-Path $StateDir 'kettu-next-steps.md'
-[IO.File]::WriteAllText($nextPath, $nextSteps, (New-Object Text.UTF8Encoding $false))
+    $nextPath = Join-Path $StateDir 'kettu-next-steps.md'
+    [IO.File]::WriteAllText((Join-Path $stateStage 'kettu-next-steps.md'), $nextSteps, (New-Object Text.UTF8Encoding $false))
+
+    $helper = Join-Path $Repo 'setup\install_receipt.py'
+    $options = @('staged', '--agent', $AgentDir, '--stage', $stage, '--state', $StateRoot)
+    if (-not $SkipSkills) { $options += @('--shared', $SharedSkillsDir, '--source', (Join-Path $ToolDir 'skill')) }
+    $defaults = ConvertTo-Json -InputObject @{ mcpServers = $services } -Depth 10 -Compress
+    $OutputEncoding = [Text.UTF8Encoding]::new($false)
+    $result = $defaults | & $script:KettuPython -I -B $helper @options
+    if ($LASTEXITCODE -ne 0 -or $result -isnot [string] -or $result -cne 'OK') { throw '安装文件校验或写入失败，请核对冲突路径和备份。' }
+} finally {
+    $resolved = (Get-Item -LiteralPath $stage -Force).FullName
+    if ($resolved -eq [IO.Path]::GetFullPath($stage) -and [IO.Path]::GetFileName($resolved) -eq $stageName) {
+        # 只清理本轮创建的临时目录，拒绝替换成链接的目录。
+        if (-not ((Get-Item -LiteralPath $resolved -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            Remove-Item -LiteralPath $resolved -Recurse -Force
+        }
+    }
+}
 
 Write-Host ''
 if ($script:KettuMcpReady) { Write-Ok $pythonStatus } else { Write-Warn $pythonStatus }
