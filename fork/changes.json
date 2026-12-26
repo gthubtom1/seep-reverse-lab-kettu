@@ -178,8 +178,8 @@
       "paths": ["update.ps1", "setup/update.ps1", "setup/update.sh", "setup/install.sh"],
       "upstream_dependencies": [
         {"path": "setup/install.ps1", "kind": "file", "trigger": "参数、目标根或返回码改变时核对更新调用和数据保留检查"},
-        {"path": "setup/verify.ps1", "kind": "file", "trigger": "核对 Detailed 返回码和所传目录，验证脚本自身选根待 #07b"},
-        {"path": "setup/verify.sh", "kind": "file", "trigger": "核对 Bash 返回码和所传目录，验证脚本自身选根待 #07b"},
+        {"path": "setup/verify.ps1", "kind": "file", "trigger": "核对 Detailed 返回码和 #07b 验证脚本选根与更新入口传参的一致性"},
+        {"path": "setup/verify.sh", "kind": "file", "trigger": "核对 Bash 返回码和 #07b 验证脚本选根与更新入口传参的一致性"},
         {"path": "setup/install-capabilities.ps1", "kind": "file", "trigger": "复核单独补齐能力时的失败传递"},
         {"path": "setup/install-capabilities.sh", "kind": "file", "trigger": "复核单独调用与可选管道的不同处理"},
         {"path": "setup/mcp-merge.py", "kind": "file", "trigger": "复核自定义服务保留和合并失败处理"},
@@ -188,7 +188,7 @@
         {"path": "setup/dsh-merge.py", "kind": "file", "trigger": "复核可选回退失败的报告"},
         {"path": "setup/verify-dsh.py", "kind": "file", "trigger": "复核跳过 DSH 时的自检条件"}
       ],
-      "acceptance": ["python -B -m unittest discover -s setup -p test_update_dryrun_exit.py -v（21 项，含原 14 项）", "#06 历史：PowerShell 双根漏报，默认根 A 与 SEEP_AGENT_DIR 指向的 B 不同，替身只删 B 的虚构服务时仍退出 0，同根退出 1。", "#07a 复验：PowerShell 直调及根入口只删 B 的模拟服务均退出 1，B 的 models.json 丢失也退出 1。Bash 以 PI_CODING_AGENT_DIR 选择 B，服务丢失退出 1。verify 脚本自身选根待 #07b。"],
+      "acceptance": ["python -B -m unittest discover -s setup -p test_update_dryrun_exit.py -v（21 项，含原 14 项）", "#06 历史：PowerShell 双根漏报，默认根 A 与 SEEP_AGENT_DIR 指向的 B 不同，替身只删 B 的虚构服务时仍退出 0，同根退出 1。", "#07a 复验：PowerShell 直调及根入口只删 B 的模拟服务均退出 1，B 的 models.json 丢失也退出 1。Bash 以 PI_CODING_AGENT_DIR 选择 B，服务丢失退出 1。", "#07b 验证脚本自身选根见 VERIFY-AGENT-DIR。"],
       "introduction": {"method": "first-change", "expected_commit": "20c7db67fee60092c4252bb0fa4a303517a3b3b7"},
       "remove_when": "上游预览和退出码行为等价，两种 shell 的目录优先级、子脚本传参和双根保留检查均通过离线回归"
     },
@@ -206,6 +206,32 @@
       "acceptance": ["python -B -m unittest discover -s setup -p test_update_dryrun_exit.py -v（21 项，临时根与替身）", "核对预览零写入、必选失败、SEEP_AGENT_DIR 优先于 PI_CODING_AGENT_DIR 再回落至默认根、相对路径、双根丢失及 PowerShell 调用者环境恢复。"],
       "introduction": {"method": "first-add", "expected_commit": "20c7db67fee60092c4252bb0fa4a303517a3b3b7"},
       "remove_when": "上游提供覆盖两种 shell 和根入口的等效离线回归，含双根漏报复现和环境恢复"
+    },
+    {
+      "id": "VERIFY-AGENT-DIR",
+      "purpose": "#07b 让 Bash 和 PowerShell 验证脚本按 #07a 更新入口的优先级选择 Pi 目录，按调用时的工作目录解析相对路径，使虚拟环境候选、技能检查和路径提示使用同一根。",
+      "owner": "fork 维护者",
+      "paths": ["setup/verify.sh", "setup/verify.ps1"],
+      "upstream_dependencies": [
+        {"path": "setup/update.sh", "kind": "file", "trigger": "核对 Bash 目录优先级、盘符处理和传入子进程的根"},
+        {"path": "setup/update.ps1", "kind": "file", "trigger": "核对 PowerShell 默认目录、相对路径解析和传入子进程的根"}
+      ],
+      "acceptance": ["python -IB setup/test_verify_agent_dir.py -v（Bash、Windows PowerShell、PowerShell 7 各 6 项）", "核对 SEEP_AGENT_DIR 优先于 PI_CODING_AGENT_DIR，再回落到默认根。切换工作目录后，候选文件、技能存在或缺失的结果及提示均对应原先选定的根，环境变量值保持一致。"],
+      "introduction": {"method": "first-change", "expected_commit": "11926af07269032a476723ca5b5550a324a8ef66"},
+      "remove_when": "上游两端验证脚本与更新入口选根等价，且通过相对路径、双根隔离和提示一致性回归"
+    },
+    {
+      "id": "VERIFY-AGENT-DIR-TESTS",
+      "purpose": "用临时目录、文本标记和检查替身离线验证 #07b 的目录选择与文件检查片段。",
+      "owner": "fork 维护者",
+      "paths": ["setup/test_verify_agent_dir.py"],
+      "upstream_dependencies": [
+        {"path": "setup/verify.sh", "kind": "file", "trigger": "检查 Bash 片段边界、候选循环和技能提示"},
+        {"path": "setup/verify.ps1", "kind": "file", "trigger": "检查 PowerShell 片段边界、候选列表、检查替身和目标路径"}
+      ],
+      "acceptance": ["python -IB setup/test_verify_agent_dir.py -v（18 项）", "逐段确认只运行临时根中的选根与本地检查，仅读取标记文件，覆盖双变量、单变量、默认目录、相对路径及所选根缺少技能的情形。"],
+      "introduction": {"method": "first-add", "expected_commit": "11926af07269032a476723ca5b5550a324a8ef66"},
+      "remove_when": "上游提供等效的三种 shell 隔离用例，覆盖目录优先级、含空格和方括号的路径、缺失提示及环境保留"
     },
     {
       "id": "PI-SNAPSHOT-VALIDITY",
