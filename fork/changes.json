@@ -233,6 +233,23 @@
       "acceptance": ["python -B -m unittest discover -s setup -p test_pi_agent_snapshot.py -v（13 项）"],
       "introduction": {"method": "first-add", "expected_commit": "a62cbb51bf030dcf47ca2c7675a92731f221a95e"},
       "remove_when": "上游等效测试覆盖快照格式、采集失败和调用端中止"
+    },
+    {
+      "id": "CONFIG-PREVIEW-PARITY",
+      "purpose": "使 Python 与 PowerShell 的只读预览完整输出两份正文，保留重复生成的幂等行为和大小写变化。",
+      "owner": "fork 维护者",
+      "paths": ["setup/generate-configs.ps1", "setup/generate-configs.py", "setup/test_config_parity.py"],
+      "upstream_dependencies": [
+        {"path": "Tool/prompts/AGENTS.md", "kind": "file", "trigger": "源文件位置、编码或换行约定变化时核对正文与缺失处理"},
+        {"path": "Tool/mcp/seep_mcp_server.py", "kind": "file", "trigger": "入口路径变化时复核生成文本中的引用"},
+        {"path": "setup/install.sh", "kind": "file", "trigger": "核对 Python 生成器的技能开关和返回码"},
+        {"path": "setup/install.ps1", "kind": "file", "trigger": "核对 PowerShell 生成器的技能开关和返回码"},
+        {"path": "setup/dsh-isolated-setup.ps1", "kind": "file", "trigger": "核对显式根参数和配置文件位置"},
+        {"path": "setup/dsh-merge.py", "kind": "file", "trigger": "复核配置消费端的格式要求"}
+      ],
+      "acceptance": ["python -B setup/test_config_parity.py（Python 7 项，PowerShell 5.1 和 7 各 8 项）", "在临时根用占位文本验证两种技能开关、预览零写入、跨引擎字节一致、大小写、换行、缺失输入和重复生成时间戳。"],
+      "introduction": {"method": "first-change", "expected_commit": "acc9adc7f09ec0772551a7810ad5b22ece67ff48"},
+      "remove_when": "上游双生成器满足同等预览与幂等约定，且三组测试通过并有等效回归覆盖"
     }
   ]
 }
