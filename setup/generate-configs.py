@@ -128,7 +128,7 @@ def generate(root: str, print_only: bool = False, dsh_skills: str = "all") -> di
     cordis_dest = os.path.join(root, "setup", "cordis.generated.yml")
     cordis_body = CORDIS_YAML + (CORDIS_SKILLS if dsh_skills == "all" else "")
     cordis_content = cordis_body.replace("{root}", root).replace("{server_py}", server_py)
-    if print_only or write_if_changed(cordis_dest, cordis_content, print_only):
+    if write_if_changed(cordis_dest, cordis_content, print_only):
         if not print_only:
             print("  [√] 已生成: %s (顶层采用官方 - insert: 语法)" % cordis_dest)
 
@@ -139,7 +139,7 @@ def generate(root: str, print_only: bool = False, dsh_skills: str = "all") -> di
     if os.path.isfile(agents_src):
         with io.open(agents_src, "r", encoding="utf-8-sig", newline="") as f:
             agents_body = f.read()
-        if print_only or write_if_changed(agents_dest, agents_body, print_only):
+        if write_if_changed(agents_dest, agents_body, print_only):
             if not print_only:
                 print("  [√] 已生成: %s" % agents_dest)
     else:
