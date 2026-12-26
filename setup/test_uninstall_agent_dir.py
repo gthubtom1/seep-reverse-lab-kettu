@@ -1,5 +1,6 @@
 """Offline uninstall checks on script copies and synthetic agent directories only."""
 
+import json
 import os
 from pathlib import Path
 import shutil
@@ -52,6 +53,8 @@ class UninstallCases:
                         PYTHONNOUSERSITE="1", PATH=str(Path(sys.executable).parent))
         setup = self.root / "copy (test)" / "setup"
         setup.mkdir(parents=True)
+        self.prompts = setup.parent / "Tool/prompts"
+        (self.prompts / "extensions").mkdir(parents=True)
         if self.ps:
             script = shutil.copyfile(SETUP / "uninstall.ps1", setup / "uninstall.ps1")
             self.command = [self.ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
@@ -113,10 +116,46 @@ class UninstallCases:
 
     def test_both_prefer_relative_seep(self):
         self.env.update(SEEP_AGENT_DIR=self.seep.name, PI_CODING_AGENT_DIR=str(self.pi))
-        ext = self.seep / "extensions"
-        ext.mkdir()
-        (ext / "marker (test) [1].ts").write_bytes(b"test\x00\r\n")
+        (self.seep / "extensions").mkdir()
+        for name in ("extensions/marker (test) [1].ts", "AGENTS.md", "SYSTEM.md"):
+            for folder in (self.prompts, self.seep):
+                (folder / name).write_bytes(name.encode() + b"\x00\r\n")
         self.round_trip(self.seep)
+
+    def test_preserve_user_files(self):
+        self.env.update(SEEP_AGENT_DIR=self.seep.name)
+        (self.seep / "extensions").mkdir()
+        (self.seep / "extensions/personal.ts").write_bytes(b"personal")
+        for name in ("extensions/edited.ts", "AGENTS.md", "SYSTEM.md"):
+            (self.prompts / name).write_bytes(b"test\x00a\n")
+            (self.seep / name).write_bytes(b"test\x00b\n")
+        for name, linked in (("source.ts", self.prompts), ("target.ts", self.seep)):
+            rel = Path("extensions") / name
+            for folder in (self.prompts, self.seep):
+                (folder / rel).write_bytes(b"same")
+            os.link(linked / rel, self.root / name)
+        before = snapshot(self.seep)
+        preview = self.invoke(self.dry)
+        for path in before:
+            if path.suffix in (".ts", ".md"):
+                self.assertNotIn(path.name, preview)
+        self.invoke(self.yes)
+        flag = before.pop(Path("lab-mode.flag"))
+        backup, = self.seep.glob("backup-uninstall-*")
+        self.assertEqual(snapshot(backup), {Path("lab-mode.flag"): flag})
+        for path, data in before.items():
+            if data is not None:
+                self.assertEqual((self.seep / path).read_bytes(), data)
+
+    def test_mcp_preserves_other_fields(self):
+        config = self.default / "mcp.json"
+        expected = {"mcpServers": {"personal": {"args": ["user"]}},
+                    "options": {"enabled": False, "tags": ["local"]}, "version": 3}
+        expected["mcpServers"]["seep"] = {"args": ["seep_mcp_server.py"]}
+        config.write_text(json.dumps(expected), encoding="utf-8")
+        self.invoke(self.yes)
+        del expected["mcpServers"]["seep"]
+        self.assertEqual(json.loads(config.read_bytes()), expected)
 
     def test_relative_pi(self):
         self.env.update(PI_CODING_AGENT_DIR=self.pi.name)
@@ -144,6 +183,8 @@ class UninstallCases:
     def test_empty_selection(self):
         self.env.update(SEEP_AGENT_DIR=str(self.seep), PI_CODING_AGENT_DIR=str(self.pi))
         (self.seep / "lab-mode.flag").unlink()
+        for name in ("AGENTS.md", "SYSTEM.md"):
+            (self.seep / name).write_bytes(b"no matching source")
         before = self.agents()
         self.assertIn(self.seep.name, self.invoke(self.yes))
         self.assertEqual(self.agents(), before)

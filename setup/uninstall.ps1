@@ -226,14 +226,36 @@ if (-not $KeepSkills) {
 }
 $plan['技能 (skills)'] = $skillHits
 
+# 仅处理仓库中有同名原件、内容相同且两端均为独立普通文件的副本。
+function Test-PromptCopy([string]$relative) {
+    try {
+        $src = Get-Item -LiteralPath (Join-Path $Root "Tool/prompts/$relative") -Force -ErrorAction Stop
+        $dst = Get-Item -LiteralPath (Join-Path $AgentDir $relative) -Force -ErrorAction Stop
+        if ($src.FullName -eq $dst.FullName -or $src.Length -ne $dst.Length) { return $false }
+        foreach ($file in @($src, $dst)) {
+            if ($file.PSIsContainer -or $file.LinkType -or
+                ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $false }
+            $parent = $file.Directory
+            while ($parent -and $parent.FullName -ne $Root) {
+                if ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $false }
+                if ($parent.FullName -eq $AgentDir) { break }
+                $parent = $parent.Parent
+            }
+        }
+        return [Linq.Enumerable]::SequenceEqual(
+            [IO.File]::ReadAllBytes($src.FullName), [IO.File]::ReadAllBytes($dst.FullName))
+    } catch { return $false }
+}
+
 $promptHits = @()
 if (-not $KeepPrompts) {
     foreach ($f in @('AGENTS.md', 'SYSTEM.md')) {
-        if (Test-Path -LiteralPath (Join-Path $AgentDir $f) -PathType Leaf) { $promptHits += $f }
+        if (Test-PromptCopy $f) { $promptHits += $f }
     }
     if (Test-Path -LiteralPath $ExtDir -PathType Container) {
         foreach ($f in (Get-ChildItem -LiteralPath $ExtDir -File -Filter '*.ts' -ErrorAction SilentlyContinue)) {
-            $promptHits += "extensions/$($f.Name)"
+            $relative = "extensions/$($f.Name)"
+            if (Test-PromptCopy $relative) { $promptHits += $relative }
         }
     }
 }
@@ -330,6 +352,7 @@ foreach ($n in $skillHits) {
     } catch { Write-Fail "移除技能失败: $n"; $script:Failed++ }
 }
 foreach ($f in $promptHits) {
+    if (-not (Test-PromptCopy $f)) { continue }
     $p = Join-Path $AgentDir ($f -replace '/', '\')
     try {
         Remove-Item -LiteralPath $p -Force -ErrorAction Stop
@@ -341,14 +364,10 @@ foreach ($f in $promptHits) {
 if ($mcpHits.Count -gt 0) {
     try {
         $cfg = Read-JsonFile $McpJson
-        $keep = [ordered]@{}
-        foreach ($p in $cfg.mcpServers.PSObject.Properties) {
-            if ($mcpHits -notcontains $p.Name) { $keep[$p.Name] = $p.Value }
-        }
-        $newObj = [PSCustomObject]@{ mcpServers = [PSCustomObject]$keep }
-        $json = $newObj | ConvertTo-Json -Depth 20
+        foreach ($name in $mcpHits) { $cfg.mcpServers.PSObject.Properties.Remove($name) }
+        $json = $cfg | ConvertTo-Json -Depth 100
         [System.IO.File]::WriteAllText($McpJson, $json, (New-Object System.Text.UTF8Encoding $false))
-        Write-Ok "已移除 MCP 条目: $($mcpHits -join ', ')（保留 $($keep.Keys.Count) 个）"
+        Write-Ok "已移除 MCP 条目: $($mcpHits -join ', ')（保留 $(@($cfg.mcpServers.PSObject.Properties).Count) 个）"
         $script:Removed += $mcpHits.Count
     } catch { Write-Fail "mcp.json 清理失败: $($_.Exception.Message)"; $script:Failed++ }
 }

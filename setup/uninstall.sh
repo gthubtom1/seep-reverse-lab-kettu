@@ -241,14 +241,26 @@ if [ "$KEEP_SKILLS" = "0" ]; then
     done <<< "$SKILL_NAMES"
 fi
 
+# 仅处理仓库中有同名原件、内容相同且两端均为独立普通文件的副本。
+matches_prompt_source() {
+    local src="$ROOT/Tool/prompts/$1" dst="$AGENT_DIR/$1" file
+    [[ ! -L "$ROOT/Tool" && ! -L "$ROOT/Tool/prompts" && ! "$src" -ef "$dst" ]] || return 1
+    for file in "$src" "$dst"; do
+        [[ -f "$file" && ! -L "$file" && ! -L "${file%/*}" ]] || return 1
+        [[ $(find "$file" -prune -type f -links 1 -print 2>/dev/null) == "$file" ]] || return 1
+    done
+    cmp -s "$src" "$dst" 2>/dev/null
+}
+
 PROMPT_HITS=()
 if [ "$KEEP_PROMPTS" = "0" ]; then
     for f in AGENTS.md SYSTEM.md; do
-        [ -f "$AGENT_DIR/$f" ] && PROMPT_HITS+=("$f")
+        matches_prompt_source "$f" && PROMPT_HITS+=("$f")
     done
-    if [ -d "$EXT_DIR" ]; then
+    if [ -d "$EXT_DIR" ] && [ ! -L "$EXT_DIR" ]; then
         for f in "$EXT_DIR"/*.ts; do
-            [ -f "$f" ] && PROMPT_HITS+=("extensions/$(basename "$f")")
+            rel="extensions/${f##*/}"
+            matches_prompt_source "$rel" && PROMPT_HITS+=("$rel")
         done
     fi
 fi
@@ -356,6 +368,7 @@ for n in "${SKILL_HITS[@]:-}"; do
 done
 for f in "${PROMPT_HITS[@]:-}"; do
     [ -z "$f" ] && continue
+    matches_prompt_source "$f" || continue
     if rm -f "$AGENT_DIR/$f" 2>/dev/null; then ok "已移除: $f"; REMOVED=$((REMOVED+1))
     else fail "移除失败: $f"; FAILED=$((FAILED+1)); fi
 done
