@@ -14,7 +14,7 @@
 
   安全承诺：
     · 用户自有数据（models.json / auth.json / 自定义 MCP 条目 / lab-mode.flag）永不被覆盖
-    · 覆盖前自动备份到 ~/.pi/agent/backup-<时间戳>/
+    · 覆盖前自动备份到所选 Pi Agent 目录的 backup-<时间戳>/
     · 任何一步失败都会给出明确的回滚指引
 
   用法：
@@ -40,7 +40,17 @@ $OutputEncoding = [System.Text.Encoding]::UTF8
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Root      = Split-Path -Parent $ScriptDir
-$AgentDir  = Join-Path $env:USERPROFILE '.pi\agent'
+# 在切换工作目录前固定路径，文件指纹与所有子脚本共用同一目录。
+$AgentDir = if ($env:SEEP_AGENT_DIR) {
+    $env:SEEP_AGENT_DIR
+} elseif ($env:PI_CODING_AGENT_DIR) {
+    $env:PI_CODING_AGENT_DIR
+} elseif ($env:USERPROFILE) {
+    Join-Path $env:USERPROFILE '.pi\agent'
+} else {
+    Join-Path $env:HOME '.pi/agent'
+}
+$AgentDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($AgentDir)
 $VersionFile = Join-Path $Root 'VERSION'
 $ChangeLogFile = Join-Path $Root 'CHANGELOG.md'
 $McpJson   = Join-Path $AgentDir 'mcp.json'
@@ -60,7 +70,11 @@ function Invoke-UpdateScript {
     param([string]$Path, [hashtable]$Parameters = @{})
     $ErrorActionPreference = 'Stop'
     $global:LASTEXITCODE = 0
+    $savedSeepDir = $env:SEEP_AGENT_DIR
+    $savedPiDir = $env:PI_CODING_AGENT_DIR
     try {
+        $env:SEEP_AGENT_DIR = $AgentDir
+        $env:PI_CODING_AGENT_DIR = $AgentDir
         & $Path @Parameters | Out-Host
         $succeeded = $?
         $code = $LASTEXITCODE
@@ -70,6 +84,9 @@ function Invoke-UpdateScript {
     } catch {
         Write-Fail "子脚本执行失败: $Path : $_"
         return 1
+    } finally {
+        $env:SEEP_AGENT_DIR = $savedSeepDir
+        $env:PI_CODING_AGENT_DIR = $savedPiDir
     }
 }
 
@@ -92,7 +109,7 @@ function Get-Version {
 }
 
 function Get-McpServerKeys {
-    if (-not (Test-Path $McpJson)) { return @() }
+    if (-not (Test-Path -LiteralPath $McpJson)) { return @() }
     try {
         $raw = [System.IO.File]::ReadAllText($McpJson, [System.Text.Encoding]::UTF8)
         # 必须用序数/字符比较：.NET 默认 StartsWith 的文化敏感比较会把 U+FEFF（BOM）
@@ -225,8 +242,8 @@ $userDataFiles = @(
 )
 $userDataStamp = @{}
 foreach ($f in $userDataFiles) {
-    if (Test-Path $f) {
-        $userDataStamp[$f] = (Get-Item $f).LastWriteTimeUtc.Ticks
+    if (Test-Path -LiteralPath $f) {
+        $userDataStamp[$f] = (Get-Item -LiteralPath $f).LastWriteTimeUtc.Ticks
     }
 }
 Write-Info "受保护的用户自有数据: $(($userDataFiles | ForEach-Object { Split-Path $_ -Leaf }) -join ', ')"
@@ -376,8 +393,8 @@ if ($addedKeys.Count -gt 0) {
 
 $tampered = @()
 foreach ($f in $userDataStamp.Keys) {
-    if (-not (Test-Path $f)) { $tampered += (Split-Path $f -Leaf); continue }
-    if ((Get-Item $f).LastWriteTimeUtc.Ticks -ne $userDataStamp[$f]) {
+    if (-not (Test-Path -LiteralPath $f)) { $tampered += (Split-Path $f -Leaf); continue }
+    if ((Get-Item -LiteralPath $f).LastWriteTimeUtc.Ticks -ne $userDataStamp[$f]) {
         $tampered += (Split-Path $f -Leaf)
     }
 }

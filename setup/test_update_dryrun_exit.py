@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -71,6 +72,42 @@ class Sandbox(unittest.TestCase):
         for claim in ("已校验", "完整保留", "自检全部通过"):
             self.assertNotIn(claim, output)
 
+    def agent_pair(self):
+        other = self.root / "临时 Agent B"
+        self.write(self.agent / "mcp.json", '{"mcpServers":{"mock-A":{}}}')
+        self.write(self.agent / "auth.json", "{}")
+        self.write(self.agent / "lab-mode.flag", "fixture")
+        self.write(other / "mcp.json", '{"mcpServers":{"mock-B":{}}}')
+        return other
+
+    def default_files(self):
+        return {p: (p.read_bytes(), p.stat().st_mtime_ns)
+                for p in self.agent.rglob("*") if p.is_file()}
+
+    def check_agent_selection(self, no_pull, preview):
+        other = self.agent_pair()
+        before = self.default_files()
+        self.env.pop("SEEP_AGENT_DIR")
+        seep = {"SEEP_AGENT_DIR": other.as_posix()}
+        pi = {"PI_CODING_AGENT_DIR": other.as_posix()}
+        both = dict(seep, PI_CODING_AGENT_DIR=self.agent.as_posix())
+        for options in (seep, pi, both, {}, {"SEEP_AGENT_DIR": other.name}):
+            with self.subTest(options=options):
+                selected = other if options else self.agent
+                output = self.cli(no_pull, EXPECTED_AGENT=str(selected), **options)
+                self.assertIn("mock-B" if options else "mock-A", output)
+                self.assertNotIn("mock-A" if options else "mock-B", output)
+                self.assertIn("install", self.calls)
+                self.assertIn("verify", self.calls)
+                self.assertEqual(before, self.default_files())
+
+        self.log.unlink(missing_ok=True)
+        self.write(other / "mcp.json", "{")  # A preview must not parse configuration.
+        snapshot = self.snapshot()
+        self.assertIn("[DRY RUN]", self.cli(*preview, **both))
+        self.assertEqual(self.calls, "")
+        self.assertEqual(snapshot, self.snapshot())
+
 
 @unittest.skipUnless(BASH, "Bash unavailable")
 class BashCLI(Sandbox):
@@ -80,7 +117,7 @@ class BashCLI(Sandbox):
         # Use only fixture executables on PATH. Expose local text/file utilities by name.
         utilities = "dirname basename tr sed grep awk wc find mkdir rm date head".split()
         self.write("sandbox.sh", """
-export PATH="$PWD/bin" HOME="$PWD/home" SEEP_AGENT_DIR="$PWD/home/.pi/agent"
+export PATH="$PWD/bin" HOME="$PWD/home"
 export SEEP_PYTHON="$PWD/bin/python3" DSH_HOME="$PWD/home/.dsh"
 bash() { /bin/bash "$@"; }
 cp() { echo "cp $*" >> calls; return "$COPY_RC"; }
@@ -105,20 +142,26 @@ curl() {
     return "$HTTP_RC"
 }
 """ + "".join(f'{name}() {{ /usr/bin/{name} "$@"; }}\n' for name in utilities))
-        self.env.update(BASH_ENV="./sandbox.sh", REMOTE="aaaaaaa", REMOTE_RC="0", LOCAL_RC="0",
+        self.env.update(BASH_ENV="./sandbox.sh", TEST_PYTHON=Path(sys.executable).as_posix(),
+                        REMOTE="aaaaaaa", REMOTE_RC="0", LOCAL_RC="0",
                         BODY="1.0", HTTP_RC="0", DIRTY="", FAIL_GIT="", COPY_RC="0",
                         INSTALL_RC="0", VERIFY_RC="0", CAP_RC="0", FAIL_PY="")
         self.write("bin/python3", """#!/bin/bash
 echo "python $*" >> calls
+if [ -n "$FAIL_PY" ] && [[ "$1" == *"$FAIL_PY" ]]; then exit 8; fi
 case "$1" in
     --version) echo 'Python 3.11' ;;
-    -) echo 'custom.key' ;;
+    -) exec "$TEST_PYTHON" -IB "$@" ;;
 esac
-if [ -n "$FAIL_PY" ] && [[ "$1" == *"$FAIL_PY" ]]; then exit 8; fi
 exit 0
 """)
-        self.write("setup/install.sh", 'echo "install $# $*" >> calls\nexit "$INSTALL_RC"')
-        self.write("setup/verify.sh", 'echo verify >> calls\nexit "$VERIFY_RC"')
+        check_dir = """
+if [[ -n "$EXPECTED_AGENT" ]]; then
+    [[ "$SEEP_AGENT_DIR" -ef "$EXPECTED_AGENT" && "$PI_CODING_AGENT_DIR" -ef "$EXPECTED_AGENT" ]] || exit 91
+fi
+"""
+        self.write("setup/install.sh", check_dir + 'echo "install $# $*" >> calls\nexit "$INSTALL_RC"')
+        self.write("setup/verify.sh", check_dir + 'echo verify >> calls\nexit "$VERIFY_RC"')
         self.write("setup/install-capabilities.sh", 'echo "cap $*" >> calls\nexit "$CAP_RC"')
 
     def cli(self, *args, expected=0, script="update", **options):
@@ -161,13 +204,31 @@ exit 0
 
 
     def test_failed_preservation_check(self):
-        self.write("home/.pi/agent/mcp.json", "{}")
+        self.write("home/.pi/agent/mcp.json", '{"mcpServers":{"custom.key":{}}}')
         self.cli("--no-pull", FAIL_PY="-", expected=1)
         self.assertNotIn("install", self.calls)
         self.write("setup/install.sh", 'rm "$SEEP_AGENT_DIR/mcp.json"')
         output = self.cli("--no-pull", "--skip-verify", expected=1)
         self.assertIn("mcp-preservation", output)
         self.check_report(output)
+
+    def test_agent_selection(self):
+        self.check_agent_selection("--no-pull", ["--dry-run", "--check", "--check-capabilities"])
+
+    def test_dual_root_loss(self):
+        other = self.agent_pair()
+        before = self.default_files()
+        self.env.pop("SEEP_AGENT_DIR")
+        self.write("setup/install.sh", """
+[[ "$PI_CODING_AGENT_DIR" -ef "$EXPECTED_AGENT" ]] || exit 91
+echo '{}' > "$PI_CODING_AGENT_DIR/mcp.json"
+""")
+        self.env["EXPECTED_AGENT"] = str(other)
+        output = self.cli("--no-pull", "--skip-verify", PI_CODING_AGENT_DIR=other.as_posix(), expected=1)
+        self.assertIn("mcp-preservation", output)
+        self.assertIn("mock-B", output)
+        self.assertNotIn("mock-A", output)
+        self.assertEqual(before, self.default_files())
 
     def test_git_failures_stop_before_install(self):
         for step in ("status", "stash", "pull", "fetch", "reset"):
@@ -249,17 +310,24 @@ switch ($args[0]) {
 }
 exit 0
 """)
+        check_dir = """
+if ($env:EXPECTED_AGENT -and ($env:SEEP_AGENT_DIR -cne $env:EXPECTED_AGENT -or
+                             $env:PI_CODING_AGENT_DIR -cne $env:EXPECTED_AGENT)) { exit 91 }
+"""
         self.write("setup/install.ps1", """
 param([switch]$NonInteractive, [switch]$SkipTools, [switch]$WithWeb, [switch]$WithAndroid,
       [switch]$SkipCapabilities, [string]$IdaRoot)
+""" + check_dir + """
 Add-Content calls "install $NonInteractive $SkipTools $WithWeb $WithAndroid $SkipCapabilities $IdaRoot"
 if ($env:LOSE_KEY) { Set-Content "$env:SEEP_AGENT_DIR/mcp.json" '{}' }
+if ($env:LOSE_MODELS) { Remove-Item -LiteralPath "$env:SEEP_AGENT_DIR/models.json" }
 if ($env:THROW_CHILD) { throw 'install failed' }
 'installer output'
 exit ([int]$env:INSTALL_RC)
 """)
         self.write("setup/verify.ps1", """
 param([switch]$Detailed)
+""" + check_dir + """
 Add-Content calls "verify $Detailed"
 if ($env:VERIFY_RC) { exit ([int]$env:VERIFY_RC) }
 """)
@@ -337,6 +405,56 @@ exit ([int]$env:CAP_RC)
         output = self.cli("-NoPull", "-SkipVerify", LOSE_KEY="1", expected=1)
         self.assertIn("mcp-preservation", output)
         self.check_report(output)
+
+    def test_agent_selection(self):
+        self.check_agent_selection("-NoPull", ["-DryRun", "-Check", "-CheckCapabilities"])
+
+    def test_agent_stamps(self):
+        other = self.agent_pair()
+        self.write(other / "models.json", "{}")
+        before = self.default_files()
+        self.env.pop("SEEP_AGENT_DIR")
+        output = self.cli("-NoPull", PI_CODING_AGENT_DIR=str(other), EXPECTED_AGENT=str(other),
+                          LOSE_MODELS="1", expected=1)
+        self.assertIn("user-data-preservation", output)
+        self.assertEqual(before, self.default_files())
+
+    def test_caller_environment(self):
+        other = self.agent_pair()
+        self.env.pop("SEEP_AGENT_DIR")
+        self.write("caller.ps1", """
+$seep = $env:SEEP_AGENT_DIR
+$pi = $env:PI_CODING_AGENT_DIR
+& ./setup/update.ps1 -NoPull
+$rc = $LASTEXITCODE
+if ($seep -cne $env:SEEP_AGENT_DIR -or $pi -cne $env:PI_CODING_AGENT_DIR) { exit 92 }
+exit $rc
+""")
+        command = [PWSH or WINDOWS_PS, "-NoProfile", "-NonInteractive", "-ExecutionPolicy",
+                   "Bypass", "-File", "caller.ps1"]
+        self.execute(command, 0, PI_CODING_AGENT_DIR=str(other), EXPECTED_AGENT=str(other))
+        self.execute(command, 1, SEEP_AGENT_DIR=str(other), PI_CODING_AGENT_DIR=str(self.agent),
+                     EXPECTED_AGENT=str(other), THROW_CHILD="1")
+        self.assertIn("verify True", self.calls)
+
+    @unittest.skipUnless(WINDOWS_PS, "root launcher requires Windows PowerShell")
+    def test_root_agent_loss(self):
+        other = self.agent_pair()
+        before = self.default_files()
+        output = self.cli("-NoPull", "-SkipVerify", root=True, SEEP_AGENT_DIR=str(other),
+                          PI_CODING_AGENT_DIR=str(self.agent), LOSE_KEY="1", expected=1)
+        self.assertIn("mcp-preservation", output)
+        self.assertIn("mock-B", output)
+        self.assertEqual(before, self.default_files())
+
+    def test_dual_root_loss(self):
+        other = self.agent_pair()
+        before = self.default_files()
+        output = self.cli("-NoPull", "-SkipVerify", SEEP_AGENT_DIR=str(other), LOSE_KEY="1", expected=1)
+        self.assertIn("mcp-preservation", output)
+        self.assertIn("mock-B", output)
+        self.assertNotIn("mock-A", output)
+        self.assertEqual(before, self.default_files())
 
 
 if __name__ == "__main__":
