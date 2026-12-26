@@ -12,7 +12,7 @@
 | 标签 | `v1.0.0-1.15.0-20261226` |
 | 分叉起点 B | `441e0f352266cd25be74bfb33ee6cc1b399372f9` |
 | 上游目标 U / 合并结果 R | 均无（未指定原作者目标，`last_accepted_upstream` 保持 null） |
-| 本机部署根 | `D:\Project\seep-reverse-lab-kettu`（Pi `C:\Users\toti\.pi\agent`，共享技能 `C:\Users\toti\.agents\skills`） |
+| 本机部署根 | `D:\Project\seep-reverse-lab-kettu`（Pi `%USERPROFILE%\.pi\agent`，共享技能 `%USERPROFILE%\.agents\skills`） |
 
 ## 本次修复（2 个提交）
 
@@ -45,7 +45,7 @@ SEEP_AGENT_DIR=D:/tmp/v11agent SEEP_PYTHON=D:/EXE/python/python.exe \
 
 ## C3 · 真机安装（Pi + 共享技能 + Kettu 入口）
 
-安装前备份：`C:\Users\toti\.pi\agent\backup-v11-20261226-223845`（Pi 配置/扩展/库存 + 整个共享技能目录 + Kettu state + Kettu settings）。
+安装前备份：`%USERPROFILE%\.pi\agent\backup-v11-20261226-223845`（Pi 配置/扩展/库存 + 整个共享技能目录 + Kettu state + Kettu settings）。
 
 ```
 powershell -NoProfile -ExecutionPolicy Bypass -File ./setup/kettu-bot/install-kettu-bot.ps1 \
@@ -58,19 +58,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File ./setup/kettu-bot/install-ke
 | --- | --- |
 | Pi 提示词 | `seep-system.md` 已更新；`AGENTS.md` 含库存入口与超时约定块 |
 | Pi 扩展 | `security-audit-interceptor.ts`、`load-system-prompt.ts`、`cmd-guard/` |
-| Pi 收据 | `C:\Users\toti\.pi\agent\.seep-install-receipt.json` |
-| 共享技能 | 10 个 SEEP 技能目录 + `C:\Users\toti\.agents\skills\.seep-install-receipt.json` |
+| Pi 收据 | `%USERPROFILE%\.pi\agent\.seep-install-receipt.json` |
+| 共享技能 | 10 个 SEEP 技能目录 + `%USERPROFILE%\.agents\skills\.seep-install-receipt.json` |
 | Pi `mcp.json` | 4 组：`seep`、`seep-js-reverse`、`seep-playwright`、`seep-ida`，路径全部指向交付目录（非任何 `.wt-*` 临时树） |
 | Kettu 登记 | `state/kettu-mcp-add.json`（4 组），`state/install-summary.json` 已更新 |
-| 库存脚本 | `C:\Users\toti\.pi\agent\seep-inventory\tool_inventory.py` |
+| 库存脚本 | `%USERPROFILE%\.pi\agent\seep-inventory\tool_inventory.py` |
 
 共享技能冲突处置：目标目录原有 10 个同名目录属于无收据的旧安装，经逐文件 SHA-256 比对**与仓库源完全一致**（112/8/1/65/3/13/3/15/11/17 个文件，0 缺失 0 差异），已整体移入 `backup-v11-20261226-223845/unmanaged-shared/` 后由安装器重新登记收据。未改动任何非 SEEP 的用户技能目录。
 
 ## C4 · 工具库存
 
 ```
-python -I Tool/scripts/tool_inventory.py --data-root "C:/Users/toti/.pi/agent" scan <目录> --verify
-python -I Tool/scripts/tool_inventory.py --data-root "C:/Users/toti/.pi/agent" list
+python -I Tool/scripts/tool_inventory.py --data-root "%USERPROFILE%/.pi/agent" scan <目录> --verify
+python -I Tool/scripts/tool_inventory.py --data-root "%USERPROFILE%/.pi/agent" list
 ```
 
 `tools.json` 由空（`total: 0`）变为 **20 条**，`radare2`、`jadx`（含 `jadx-gui`、`jadx-1.5.6-all`）、`apktool` 均 `presence=present`。
@@ -95,7 +95,7 @@ IDA 未作为独立库存条目登记（扫描 IDA 安装树会额外写入约 1
 # 代码回退（保留历史）
 git revert -m 1 6e9f1707cac7
 # 本机部署回退
-python -IB setup/install_receipt.py recover --scope pi --agent "C:\Users\toti\.pi\agent" --backup "<批次备份>"
+python -IB setup/install_receipt.py recover --scope pi --agent "%USERPROFILE%\.pi\agent" --backup "<批次备份>"
 # 或直接使用安装前备份
 ```
 
