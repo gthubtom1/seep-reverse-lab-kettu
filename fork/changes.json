@@ -145,6 +145,31 @@
       "acceptance": ["清点模板，人工填写时核对 B/F/U/R、接单端记录、未测项与回退"],
       "introduction": {"method": "first-add", "expected_commit": "eecd523c330dcac1da7d0732f6e9c50964319d4b"},
       "remove_when": "同等可追溯的交接记录模板通过验收后替换"
+    },
+    {
+      "id": "CASE-INIT-GUARD",
+      "purpose": "在临时目录写齐文件后整体发布，避免覆盖已有工作记录。",
+      "owner": "fork 维护者",
+      "paths": ["Tool/scripts/case-init.ps1"],
+      "upstream_dependencies": [
+        {"path": "Tool/scripts/lib/WorkRoot.ps1", "kind": "file", "trigger": "项目根解析或创建规则改变时复核写入边界"},
+        {"path": "Tool/scripts/lib/HostRuntime.ps1", "kind": "file", "trigger": "宿主解析改变时复核初始化流程"}
+      ],
+      "acceptance": ["python -B -m unittest discover -s setup -p test_case_init_files.py -v（6 项）", "用临时根核对完整创建、同名目录、文件、链接、写入中断和并发占用。原有内容须逐字节保留，暂存目录须清除。"],
+      "introduction": {"method": "first-change", "expected_commit": "3b371525c2f72465dea16cd5264191e53cf4c624"},
+      "remove_when": "上游提供同等的防覆盖和中断保护且通过六项回归"
+    },
+    {
+      "id": "CASE-INIT-TESTS",
+      "purpose": "用虚构项目验证首次创建和同名保护。",
+      "owner": "fork 维护者",
+      "paths": ["setup/test_case_init_files.py"],
+      "upstream_dependencies": [
+        {"path": "Tool/scripts/case-init.ps1", "kind": "file", "trigger": "参数、暂存方式或发布时机改变时核对故障模拟与断言"}
+      ],
+      "acceptance": ["python -B -m unittest discover -s setup -p test_case_init_files.py -v（6 项）"],
+      "introduction": {"method": "first-add", "expected_commit": "3b371525c2f72465dea16cd5264191e53cf4c624"},
+      "remove_when": "上游等效回归覆盖文件、目录、链接、中断与并发场景"
     }
   ]
 }
