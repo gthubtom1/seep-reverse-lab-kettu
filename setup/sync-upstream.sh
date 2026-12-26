@@ -59,11 +59,8 @@ if [[ $EXIT_CODE -ne 0 && -z "$CHECK_ONLY" ]]; then
 fi
 
 if [[ -z "$DRY_RUN" && -z "$CHECK_ONLY" && $SKIP_VERIFY -eq 0 ]]; then
-  echo -e "\n>>> 正在运行工作台格式规范化与基准自检..."
-  "$PYTHON_CMD" "${SCRIPT_DIR}/clean-format.py" || true
-  if [[ -f "${SCRIPT_DIR}/verify.sh" ]]; then
-    bash "${SCRIPT_DIR}/verify.sh" || true
-  fi
+  echo -e "\n>>> 正在运行基准自检..."
+  bash "${SCRIPT_DIR}/verify.sh"
 fi
 
 exit $EXIT_CODE

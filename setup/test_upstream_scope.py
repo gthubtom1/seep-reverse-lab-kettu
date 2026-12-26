@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -244,6 +245,43 @@ class ScopeTests(unittest.TestCase):
         self.guard("stage")
         self.write(INSIDE, "second")
         self.guard("staged", reject=True)
+
+
+class WrapperTests(unittest.TestCase):
+    def test_manual_sync_preserves_other_files_and_returns_verifier_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scripts = root / 'setup'
+            scripts.mkdir()
+            outside = root / 'unrelated.txt'
+            outside.write_bytes(b'original')
+            (scripts / 'sync-upstream.py').write_text('raise SystemExit(0)\n')
+            (scripts / 'clean-format.py').write_text(
+                'from pathlib import Path\nPath("unrelated.txt").write_bytes(b"changed")\n')
+            (scripts / 'verify.sh').write_bytes(b'exit 17\n')
+            (scripts / 'verify.ps1').write_bytes(b'exit 17\n')
+            # Git Bash may resolve python3 to the Windows Store alias.
+            shim = root / 'python3'
+            shim.write_bytes(b'#!/usr/bin/env bash\nexec "$TEST_INTERPRETER" "$@"\n')
+            shim.chmod(0o755)
+            env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ['PATH'],
+                       TEST_INTERPRETER=Path(sys.executable).as_posix())
+            shells = ['bash']
+            if os.name == 'nt':
+                shells.extend(['powershell', 'pwsh'])
+            for shell in shells:
+                with self.subTest(shell=shell):
+                    if not shutil.which(shell):
+                        self.skipTest(shell + ' missing')
+                    if shell == 'bash':
+                        cmd = [shell, 'setup/sync-upstream.sh']
+                    else:
+                        cmd = [shell, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
+                               'setup/sync-upstream.ps1']
+                    shutil.copyfile(GUARD.with_name(Path(cmd[-1]).name), root / cmd[-1])
+                    result = subprocess.run(cmd, cwd=root, env=env, capture_output=True, timeout=30)
+                    self.assertEqual(outside.read_bytes(), b'original')
+                    self.assertEqual(result.returncode, 17, result.stderr)
 
 
 class RecordTests(unittest.TestCase):
