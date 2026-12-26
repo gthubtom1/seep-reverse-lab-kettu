@@ -593,7 +593,7 @@ def install_config(args):
         batch.commit()
 
 
-def plan_config(batch, root, groups, source=None, interpreter=None):
+def plan_config(batch, root, groups, source=None, interpreter=None, template_path=None):
     config = runpy.run_path(str(Path(__file__).with_name('mcp-merge.py')))
     if interpreter is None:
         defaults = config['parse_config'](sys.stdin.buffer.read().decode('utf-8-sig'), template=True)
@@ -606,7 +606,7 @@ def plan_config(batch, root, groups, source=None, interpreter=None):
     if ida:
         subs['<IDA_ROOT>'] = Path(os.path.abspath(ida)).as_posix()
         subs['<IDA_PYTHON>'] = subs['<IDA_ROOT>'] + '/python311/python.exe'
-    template = config['load_template'](str(source / 'mcp/mcp.json.template'), subs)
+    template = config['load_template'](str(template_path or source / 'mcp/mcp.json.template'), subs)
     old = config['read_target'](root / 'mcp.json')
     current = config['parse_config'](old.decode('utf-8-sig')) if old is not None else {}
     merged, _ = config['merge'](current, template, ida)
@@ -672,7 +672,7 @@ def install_pi(args):
     extensions = inspect(source / 'prompts') == DIR and inspect(source / 'prompts/extensions') == DIR
     def configure(groups):
         if args.defaults or args.template_python:
-            plan_config(batch, root, groups, source, args.template_python)
+            plan_config(batch, root, groups, source, args.template_python, getattr(args, 'template', None))
 
     batch.managed(root, 'pi', pi_items(source), lambda name:
                   (skills and name.startswith('skills/')) or
@@ -717,6 +717,7 @@ def main():
     config = pi.add_mutually_exclusive_group()
     config.add_argument('--defaults', action='store_true')
     config.add_argument('--template-python')
+    pi.add_argument('--template', type=Path)
     update = commands.add_parser('config')
     update.add_argument('--agent', required=True, type=Path)
     remove = commands.add_parser('remove')

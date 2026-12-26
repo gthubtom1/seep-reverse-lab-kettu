@@ -4,9 +4,9 @@
 # ==============================================================================
 # 与 setup/install.ps1 行为对齐的 7 步流程：
 #   1. 环境探测（python3 / node / radare2）
-#   2. 解压离线依赖 + 赋执行权限
-#   3. 安装 Python mcp 协议库（PEP 668 兜底）
-#   4. 预检普通文件和 mcp.json
+#   2. 预检普通文件和 mcp.json（可通过 SEEP_MCP_TEMPLATE 指定文件）
+#   3. 校验离线依赖 + 赋执行权限
+#   4. 安装 Python mcp 协议库（PEP 668 兜底）
 #   5. 同批备份并写入配置、技能、提示词和扩展
 #   6. 生成 DSH 配置（cordis.generated.yml / AGENTS.md）
 #   7. 可选：补齐外部能力包
@@ -126,7 +126,11 @@ if [ -z "$PY_BIN" ]; then
     err "未检测到可执行的 Python 3.11+，请先安装（或用 SEEP_PYTHON 指定）"
     exit 1
 fi
-ok "Python: $("$PY_BIN" --version 2>&1) ($PY_BIN)"
+if ! pyversion="$("$PY_BIN" --version 2>&1)" || [[ ! "$pyversion" =~ ^Python[[:space:]]+3\.([0-9]+)(\.|[[:space:]]|$) ]] || (( 10#${BASH_REMATCH[1]} < 11 )); then
+    err "Python 需要 3.11+，解释器版本校验失败"
+    exit 1
+fi
+ok "Python: $pyversion ($PY_BIN)"
 
 if command -v node >/dev/null 2>&1; then
     ok "Node.js: $(node --version 2>/dev/null)"
@@ -136,45 +140,10 @@ else
 fi
 
 if [ -d "$TOOL_DIR/mcp" ] && [ -d "$TOOL_DIR/skill" ]; then
-    ok "内置离线逆向工具箱完整"
+    info "已找到安装源目录，待校验内容"
 else
     err "Tool/ 目录不完整，请在仓库根目录运行本脚本"
     exit 1
-fi
-
-# ---------------------------------------------------------------- 2. 解压
-step "2/7  解压内置离线依赖 + 赋执行权限"
-for mod in js-reverse-mcp playwright-mcp; do
-    target="$SAFE_DIR/$mod/node_modules"
-    zipf="$SAFE_DIR/$mod/node_modules.zip"
-    if [ ! -d "$target" ] && [ -f "$zipf" ]; then
-        info "解压 $mod ..."
-        if unzip -q "$zipf" -d "$SAFE_DIR/$mod/" 2>/dev/null; then
-            ok "$mod 依赖解压就绪"
-        else
-            warn "$mod 解压失败（缺 unzip 或压缩包损坏）"
-            OPTIONAL+=("$mod-extract")
-        fi
-    else
-        ok "$mod 依赖目录已存在"
-    fi
-done
-
-[ -d "$SAFE_DIR/radare2/bin" ] && chmod +x "$SAFE_DIR/radare2/bin/"* 2>/dev/null || true
-[ -f "$SAFE_DIR/jadx/bin/jadx" ] && chmod +x "$SAFE_DIR/jadx/bin/jadx" 2>/dev/null || true
-info "radare2 内置二进制为 Windows 版；Unix 下 seep MCP 会优先走系统 PATH"
-
-# ---------------------------------------------------------------- 3. Python 依赖
-if [ "$SKIP_PYTHON" = 0 ]; then
-    step "3/7  安装 Python mcp 协议库"
-    if "$PY_BIN" -m pip install "mcp>=1.20,<1.29" --quiet 2>/dev/null; then
-        ok "mcp 协议支持就绪"
-    else
-        warn "mcp 安装失败，可手动执行：$PY_BIN -m pip install 'mcp>=1.20,<1.29'"
-        FAILED+=("python-deps")
-    fi
-else
-    step "3/7  安装 Python mcp 协议库（已跳过 --skip-python）"
 fi
 
 protect_pi_files() {
@@ -186,21 +155,57 @@ protect_pi_files() {
     fi
 }
 
-# ---------------------------------------------------------------- 4. 只读预检
+# ---------------------------------------------------------------- 2. 只读预检
 if [ "$SKIP_PI" = 0 ]; then
-    step "4/7  预检 Pi 普通文件与 $AGENT_DIR/mcp.json"
+    step "2/7  预检 Pi 普通文件与 $AGENT_DIR/mcp.json"
+    template="${SEEP_MCP_TEMPLATE:-$TOOL_DIR/mcp/mcp.json.template}"
     protect_pi_files --check
     if ! "$PY_BIN" "$SCRIPT_DIR/mcp-merge.py" --root "$ROOT" --python "$PY_BIN" \
-            --target "$AGENT_DIR/mcp.json" --dry-run --json >/dev/null; then
+            --target "$AGENT_DIR/mcp.json" --dry-run --json --template "$template" >/dev/null; then
         err "mcp.json 预检失败，已停止安装。"
         exit 1
     fi
+else
+    step "2/7  配置预检（已跳过 --skip-pi）"
+fi
 
+# ---------------------------------------------------------------- 3. 离线依赖
+step "3/7  校验内置离线依赖 + 赋执行权限"
+if [ -d "$SAFE_DIR" ]; then
+    if ! checked="$("$PY_BIN" -IB "$SCRIPT_DIR/dependency_integrity.py" --node-only)" ||
+            [[ ! "${checked%$'\r'}" =~ ^OK[[:space:]][0-9]+$ ]]; then
+        err "离线依赖校验失败，未继续安装。"
+        exit 1
+    fi
+    ok "离线依赖文件校验通过"
+else
+    warn "未提供离线依赖目录，跳过校验"
+    OPTIONAL+=("offline-deps-missing")
+fi
+
+[ -d "$SAFE_DIR/radare2/bin" ] && chmod +x "$SAFE_DIR/radare2/bin/"* 2>/dev/null || true
+[ -f "$SAFE_DIR/jadx/bin/jadx" ] && chmod +x "$SAFE_DIR/jadx/bin/jadx" 2>/dev/null || true
+info "radare2 内置二进制为 Windows 版；Unix 下 seep MCP 会优先走系统 PATH"
+
+# ---------------------------------------------------------------- 4. Python 依赖
+if [ "$SKIP_PYTHON" = 0 ]; then
+    step "4/7  安装 Python mcp 协议库"
+    if "$PY_BIN" -m pip install "mcp>=1.20,<1.29" --quiet 2>/dev/null; then
+        ok "mcp 协议支持就绪"
+    else
+        warn "mcp 安装失败，可手动执行：$PY_BIN -m pip install 'mcp>=1.20,<1.29'"
+        exit 1
+    fi
+else
+    step "4/7  安装 Python mcp 协议库（已跳过 --skip-python）"
+fi
+
+# ---------------------------------------------------------------- 5. 应用
+if [ "$SKIP_PI" = 0 ]; then
     step "5/7  同步 Pi 配置、技能、提示词和扩展"
-    protect_pi_files --template-python "$PY_BIN"
+    protect_pi_files --template-python "$PY_BIN" --template "$template"
     ok "Pi 配置与普通文件同步完成"
 else
-    step "4/7  Pi 文件与配置预检（已跳过 --skip-pi）"
     step "5/7  同步 Pi 配置、技能、提示词和扩展（已跳过 --skip-pi）"
 fi
 
@@ -212,11 +217,11 @@ if [ -f "$gen_py" ]; then
         ok "三份配置已生成（DSH skill 图层: $DSH_SKILLS）"
     else
         warn "生成失败，手动执行：$PY_BIN setup/generate-configs.py"
-        FAILED+=("generate-configs")
+        exit 1
     fi
 else
     err "缺少 setup/generate-configs.py"
-    FAILED+=("generate-configs-missing")
+    exit 1
 fi
 
 # ---------------------------------------------------------------- 6b. DSH
