@@ -109,6 +109,59 @@ class PiPreservation:
                 for filename, data in originals.items():
                     self.assertEqual((agent / filename).read_bytes(), data)
 
+    def test_late_config_failure_rolls_back_one_batch(self):
+        agent = self.root / "locked settings"
+        agent.mkdir()
+        originals = {"mcp.json": b'{}\r\n', "settings.json": b'{"packages": []}\r\n'}
+        for name, data in originals.items():
+            (agent / name).write_bytes(data)
+        # Windows permits reads and backups but blocks replacement of this open file.
+        with (agent / "settings.json").open("rb"):
+            self.assertNotEqual(self.install(agent), 0)
+        backup, = agent.glob("backup-*")
+        for name, data in originals.items():
+            self.assertEqual((backup / name).read_bytes(), data)
+            self.assertEqual((agent / name).read_bytes(), data)
+        for name in (*self.files, ".seep-install-receipt.json"):
+            self.assertFalse((agent / name).exists(), name)
+        self.assertEqual(self.install(agent), 0)
+        self.assertTrue(json.loads((agent / "settings.json").read_bytes())["packages"])
+
+    def test_pipeline_requires_exact_success_and_identical_defaults(self):
+        # Both stubs record stdin before returning a controlled native status and response.
+        probe = r'''
+from pathlib import Path
+import os, sys
+if '--check' in sys.argv:
+    print('OK')
+    sys.exit(0)
+phase = 'check' if 'protect-pi' in sys.argv else 'apply'
+if phase == 'apply':
+    assert '--defaults' in sys.argv
+else:
+    assert '--backup-dir' not in sys.argv
+Path(phase).write_bytes(sys.stdin.buffer.read())
+if phase == os.environ['FAIL_PHASE']:
+    print(os.environ['RESPONSE'])
+    sys.exit(int(os.environ['STATUS']))
+print('OK')
+'''
+        for name in ("mcp-merge.py", "install_receipt.py"):
+            (self.root / "setup" / name).write_text(probe, encoding="utf-8")
+        agent = self.root / "unused"
+        for phase, response, status in (("check", "OK\nOK", 0), ("apply", "OK", 7), ("apply", "ok", 0)):
+            with self.subTest(phase=phase, response=response, status=status):
+                self.env.update(FAIL_PHASE=phase, RESPONSE=response, STATUS=str(status))
+                (self.root / "apply").unlink(missing_ok=True)
+                self.assertNotEqual(self.install(agent), 0)
+                checked = (self.root / "check").read_bytes()
+                self.assertIn("packages", json.loads(checked.decode("utf-8")))
+                if phase == "check":
+                    self.assertFalse((self.root / "apply").exists())
+                else:
+                    self.assertEqual((self.root / "apply").read_bytes(), checked)
+                self.assertFalse(agent.exists())
+
     def test_merge_preserves_user_servers_and_fields(self):
         defaults, _ = self.fresh_config()
         for existing, missing in (("seep", "js-reverse"), ("js-reverse", "seep")):

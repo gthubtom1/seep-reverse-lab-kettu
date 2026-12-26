@@ -2,10 +2,9 @@
 <#
   Seep Lab —— 一键配置 Pi Agent 运行环境 (加强版)
   包含：
-    1. 预检、备份并合并 mcp.json 与 settings.json
-    2. 同步 10 个 Skill
-    3. 同步提示词与安全放行扩展
-    4. 安装扩展包
+    1. 预检配置与普通文件
+    2. 同批备份并写入配置、技能、提示词和扩展
+    3. 安装扩展包
 #>
 [CmdletBinding()]
 param(
@@ -142,57 +141,31 @@ $defaults = [ordered]@{
     packages = $packages
 }
 
-function Invoke-ConfigGuard([switch]$Apply) {
+function Invoke-PiInstall {
     $ErrorActionPreference = 'Stop'
     $OutputEncoding = [Text.UTF8Encoding]::new($false)
-    $helper = Join-Path $ScriptDir 'mcp-merge.py'
-    $options = if ($Apply) { @('--backup-dir', $backup) }
+    $receipt = Join-Path $ScriptDir 'install_receipt.py'
+    $merge = Join-Path $ScriptDir 'mcp-merge.py'
     $json = ConvertTo-Json -InputObject $defaults -Depth 10 -Compress
-    $result = $json | & $configPython -I -B $helper protect-pi $AgentDir @options
-    if ($LASTEXITCODE -ne 0 -or $result -ne 'OK') { throw 'Pi 配置保护失败，请检查 mcp.json 和 settings.json。' }
-}
 
-function Invoke-FileGuard([switch]$Check) {
-    $ErrorActionPreference = 'Stop'
-    $helper = Join-Path $ScriptDir 'install_receipt.py'
-    $options = @()
-    if ($Check) { $options += '--check' }
-    $result = & $configPython -IB $helper pi --agent $AgentDir --source $ToolDir @options
+    $result = & $configPython -IB $receipt pi --agent $AgentDir --source $ToolDir --check
     if ($LASTEXITCODE -ne 0 -or $result -isnot [string] -or $result -cne 'OK') {
-        throw 'Pi 普通文件保护失败，已停止安装。'
+        throw 'Pi 普通文件预检失败，已停止安装。'
+    }
+    $result = $json | & $configPython -I -B $merge protect-pi $AgentDir
+    if ($LASTEXITCODE -ne 0 -or $result -isnot [string] -or $result -cne 'OK') {
+        throw 'Pi 配置预检失败，请检查 mcp.json 和 settings.json。'
+    }
+
+    # 两次管道使用同一份 UTF-8 默认配置，只有本次调用写入用户目录。
+    $result = $json | & $configPython -IB $receipt pi --agent $AgentDir --source $ToolDir --defaults
+    if ($LASTEXITCODE -ne 0 -or $result -isnot [string] -or $result -cne 'OK') {
+        throw 'Pi 配置与普通文件写入失败，已停止安装。'
     }
 }
 
-# 两项预检都通过后才创建备份和写入配置。
-Invoke-FileGuard -Check
-Invoke-ConfigGuard
-
-# ---------------------------------------------------------------- 1. 配置备份与合并
-$backup = Join-Path $AgentDir ("backup-" + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
-$needBackup = @('mcp.json', 'settings.json')
-$hasOld = $false
-foreach ($f in $needBackup) {
-    if (Test-Path -LiteralPath (Join-Path $AgentDir $f)) { $hasOld = $true; break }
-}
-if ($hasOld) {
-    New-Item -ItemType Directory -Path $backup -ErrorAction Stop | Out-Null
-    $n = 0
-    foreach ($f in $needBackup) {
-        $p = Join-Path $AgentDir $f
-        if (Test-Path -LiteralPath $p) {
-            Copy-Item -LiteralPath $p -Destination $backup -ErrorAction Stop
-            $n++
-        }
-    }
-    Write-Ok "已安全备份原有配置 ($n 个文件) -> $backup"
-}
-
-Invoke-ConfigGuard -Apply
-Write-Ok 'mcp.json 与 settings.json 校验及合并完成'
-
-# ---------------------------------------------------------------- 2. 技能、提示词和扩展
-Invoke-FileGuard
-Write-Ok 'Pi 普通文件保护完成'
+Invoke-PiInstall
+Write-Ok 'Pi 配置与普通文件同步完成'
 
 # ---------------------------------------------------------------- 3. 安装扩展包
 if (-not $SkipPackages) {

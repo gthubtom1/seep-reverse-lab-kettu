@@ -6,16 +6,14 @@
 #   1. 环境探测（python3 / node / radare2）
 #   2. 解压离线依赖 + 赋执行权限
 #   3. 安装 Python mcp 协议库（PEP 668 兜底）
-#   4. 备份 + 安全增量合并 ~/.pi/agent/mcp.json（不再整体覆盖）
-#   5. 保护并同步技能 / 提示词 / 扩展
+#   4. 预检普通文件和 mcp.json
+#   5. 同批备份并写入配置、技能、提示词和扩展
 #   6. 生成 DSH 配置（cordis.generated.yml / AGENTS.md）
 #   7. 可选：补齐外部能力包
 #
 # 关键修正（相对旧版）
 #   · 旧版 `sed template > mcp.json` 会**整体覆盖**，用户自加 MCP 与 playwright
-#     token 直接丢失，且没有备份。现在改走 setup/mcp-merge.py：备份 + 只 upsert
-#     工作台托管的条目。
-#   · 在合并配置前预检普通文件冲突。
+#     token 直接丢失。现在用 mcp-merge.py 只读预检，由 install_receipt.py 统一写入。
 #   · 补上 PEP 668 兜底，uv 托管的解释器不再必然失败。
 #
 # 用法：
@@ -183,43 +181,27 @@ protect_pi_files() {
     local result
     if ! result="$("$PY_BIN" -IB "$SCRIPT_DIR/install_receipt.py" pi --agent "$AGENT_DIR" --source "$TOOL_DIR" "$@")" ||
        [[ "${result%$'\r'}" != OK ]]; then
-        err "Pi 普通文件保护失败，已停止安装。"
+        err "Pi 配置与普通文件保护失败，已停止安装。"
         exit 1
     fi
 }
 
-# ---------------------------------------------------------------- 4. mcp.json 安全合并
-step "4/7  备份并安全合并 $AGENT_DIR/mcp.json"
+# ---------------------------------------------------------------- 4. 只读预检
 if [ "$SKIP_PI" = 0 ]; then
+    step "4/7  预检 Pi 普通文件与 $AGENT_DIR/mcp.json"
     protect_pi_files --check
-    merge_py="$SCRIPT_DIR/mcp-merge.py"
-    if [ -f "$merge_py" ]; then
-        MERGE_JSON="$("$PY_BIN" "$merge_py" --root "$ROOT" --python "$PY_BIN"             --target "$AGENT_DIR/mcp.json" --json 2>&1)"
-        MERGE_RC=$?
-        if [ "$MERGE_RC" -eq 0 ]; then
-            ok "mcp.json 已安全合并（自定义 MCP 条目完整保留）"
-            echo "$MERGE_JSON" | sed 's/^/        /'
-            PRESERVED_LIST="$MERGE_JSON"
-        else
-            warn "mcp.json 合并失败："
-            echo "$MERGE_JSON" | sed 's/^/        /'
-            exit 1
-        fi
-    else
-        err "缺少 setup/mcp-merge.py，已停止安装。"
+    if ! "$PY_BIN" "$SCRIPT_DIR/mcp-merge.py" --root "$ROOT" --python "$PY_BIN" \
+            --target "$AGENT_DIR/mcp.json" --dry-run --json >/dev/null; then
+        err "mcp.json 预检失败，已停止安装。"
         exit 1
     fi
-else
-    info "已跳过 --skip-pi"
-fi
 
-# ---------------------------------------------------------------- 5. 技能与提示词
-if [ "$SKIP_PI" = 0 ]; then
-    step "5/7  同步技能 / 提示词 / 扩展"
-    protect_pi_files
-    ok "Pi 普通文件保护完成"
+    step "5/7  同步 Pi 配置、技能、提示词和扩展"
+    protect_pi_files --template-python "$PY_BIN"
+    ok "Pi 配置与普通文件同步完成"
 else
-    step "5/7  同步技能 / 提示词 / 扩展（已跳过 --skip-pi）"
+    step "4/7  Pi 文件与配置预检（已跳过 --skip-pi）"
+    step "5/7  同步 Pi 配置、技能、提示词和扩展（已跳过 --skip-pi）"
 fi
 
 # ---------------------------------------------------------------- 6. 生成 DSH 配置

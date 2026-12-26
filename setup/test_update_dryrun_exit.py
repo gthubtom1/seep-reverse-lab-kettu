@@ -1,5 +1,6 @@
 """Offline CLI regressions. Only temporary script copies and stubs run."""
 
+import json
 import os
 from pathlib import Path
 import shutil
@@ -152,13 +153,17 @@ if [ -n "$FAIL_PY" ] && [[ "$1" == *"$FAIL_PY" ]]; then exit 8; fi
 case "$1" in
     --version) echo 'Python 3.11' ;;
     -) exec "$TEST_PYTHON" -IB "$@" ;;
+    "$PWD/setup/mcp-merge.py")
+        [[ "$2" == --root && "$3" == "$PWD" && "$4" == --python && "$5" == "$SEEP_PYTHON" ]] || exit 94
+        [[ "$6" == --target && "$7" == "$SEEP_AGENT_DIR/mcp.json" && "$8" == --dry-run ]] || exit 95
+        exec "$TEST_PYTHON" -IB "$@" ;;
     -IB)
         [[ "$2" == "$PWD/setup/install_receipt.py" && "$3" == pi ]] || exit 91
         [[ "$4" == --agent && "$5" == "$SEEP_AGENT_DIR" && "$6" == --source && "$7" == "$PWD/Tool" ]] || exit 92
         phase=apply
         if [[ $# == 8 && "$8" == --check ]]; then
             phase=check
-        elif [[ $# != 7 ]]; then
+        elif [[ $# != 9 || "$8" != --template-python || "$9" != "$SEEP_PYTHON" ]]; then
             exit 93
         fi
         echo "receipt $phase" >> calls
@@ -264,12 +269,12 @@ echo '{}' > "$PI_CODING_AGENT_DIR/mcp.json"
         self.assertEqual(self.calls.strip(), "install 1 --skip-capabilities")
 
     def installer(self, *args, **options):
-        for name in ("install.sh", "install_receipt.py"):
+        for name in ("install.sh", "install_receipt.py", "mcp-merge.py"):
             shutil.copyfile(SOURCE / "setup" / name, self.root / "setup" / name)
         for name in ("prompts/SYSTEM.md", "prompts/AGENTS.md", "prompts/extensions/demo.ts", "skill/demo/x"):
             self.write("Tool/" + name, "fixture")
-        for name in ("mcp-merge.py", "generate-configs.py"):
-            self.write("setup/" + name, "")
+        self.write("Tool/mcp/mcp.json.template", '{"mcpServers":{"seep":{"command":"<SEEP_PYTHON>"}}}')
+        self.write("setup/generate-configs.py", "")
         return self.cli(*args, script="install", **options)
 
     def test_required_install_steps(self):
@@ -293,22 +298,46 @@ echo '{}' > "$PI_CODING_AGENT_DIR/mcp.json"
             with self.subTest(failure=failure):
                 output = self.installer(FAIL_RECEIPT=failure, expected=1)
                 self.assertIn("普通文件保护失败", output)
-                self.assertNotIn("普通文件保护完成", output)
+                self.assertNotIn("普通文件同步完成", output)
+                self.assertNotIn("mcp.json 已安全合并", output)
                 self.assertIn("receipt check", self.calls)
                 if failure.endswith("check"):
                     self.assertNotIn("mcp-merge.py", self.calls)
                     self.assertNotIn("receipt apply", self.calls)
                 else:
+                    self.assertIn("--dry-run", self.calls)
                     self.assertLess(self.calls.index("receipt check"), self.calls.index("mcp-merge.py"))
                     self.assertLess(self.calls.index("mcp-merge.py"), self.calls.index("receipt apply"))
                 self.assertNotIn("generate-configs.py", self.calls)
                 self.assertNotIn("cap --only", self.calls)
                 self.assertEqual(self.default_files(), before)
 
+    @unittest.skipUnless(os.name == "nt", "Requires Windows file sharing semantics")
+    def test_locked_mcp_rolls_back_ordinary_files(self):
+        config = self.agent / "mcp.json"
+        self.write(config, '{"mcpServers":{}}')
+        original = config.read_bytes()
+        with config.open("rb"):
+            output = self.installer(expected=1)
+        self.assertIn("receipt apply", self.calls)
+        self.assertNotIn("generate-configs.py", self.calls)
+        self.assertNotIn("普通文件同步完成", output)
+        backup, = self.agent.glob("backup-*")
+        self.assertEqual((backup / "mcp.json").read_bytes(), original)
+        self.assertEqual(config.read_bytes(), original)
+        for name in ("skills", "extensions", "seep-system.md", "AGENTS.md", ".seep-install-receipt.json"):
+            self.assertFalse((self.agent / name).exists(), name)
+
     def test_receipt_preserves_user_files(self):
         self.write(self.agent / "SYSTEM.md", "old")
         self.write(self.agent / "skills/demo/personal", "local")
-        self.installer()
+        self.write(self.agent / "mcp.json", '{"mcpServers":{"local":{"command":"custom"}}}')
+        output = self.installer()
+        self.assertIn("Pi 配置与普通文件同步完成", output)
+        servers = json.loads((self.agent / "mcp.json").read_bytes())["mcpServers"]
+        self.assertEqual(servers["local"], {"command": "custom"})
+        self.assertEqual(Path(servers["seep"]["command"]), self.root / "bin/python3")
+        self.assertFalse((self.agent / "settings.json").exists())
         self.assertEqual((self.agent / "SYSTEM.md").read_bytes(), b"old")
         self.assertEqual((self.agent / "skills/demo/personal").read_bytes(), b"local")
         for name in ("seep-system.md", "AGENTS.md", "extensions/demo.ts", "skills/demo/x"):

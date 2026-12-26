@@ -1,6 +1,7 @@
 """Offline installer probes. Only temporary script copies and synthetic agents are used."""
 
 from collections import Counter
+import json
 import os
 from pathlib import Path
 import shutil
@@ -30,7 +31,7 @@ def powershell_copies(setup):
     def write(name, content):
         (setup / name).write_text(content, encoding="utf-8-sig")
 
-    # Stop before PATH lookup. Only the copied file guard runs under the test interpreter.
+    # Stop before PATH lookup. Only the two copied helpers run under the test interpreter.
     main = source("install.ps1")
     write("install.ps1", main[:main.index("$pyOnPath =")] + r'''
     Check-Candidates $pyCands
@@ -49,13 +50,18 @@ exit 0
 }
 ''' + section(pi, '$savedSeepDir =', '# 挂载核心') + r'''
 Resolve-SeepPython
-$configPython = $env:TEST_PYTHON
-function Fail-Apply { $global:LASTEXITCODE = 7; 'OK' }
-function Invoke-ConfigGuard([switch]$Apply) {
+$defaults = @{ mcpServers = @{}; packages = @('npm:临时测试') }
+function Fail-Apply {
     Check-Root
-    if ($Apply -and $env:FAIL_PI) { $script:configPython = 'Fail-Apply' }
+    $global:LASTEXITCODE = 0
+    if ($args -contains '--defaults') {
+        Write-Host 'STEP=failed-apply'
+        $global:LASTEXITCODE = 7
+    }
+    'OK'
 }
-''' + pi[pi.index('function Invoke-FileGuard'):])
+$configPython = if ($env:FAIL_PI) { 'Fail-Apply' } else { $env:TEST_PYTHON }
+''' + pi[pi.index('function Invoke-PiInstall'):])
 
     # Change location before all other steps, after the entry point chose its root.
     write("extract-deps.ps1", 'Check-Root\nSet-Location -LiteralPath $PSScriptRoot\nexit 0')
@@ -111,12 +117,8 @@ def bash_copy(setup):
         'if [[ -n "${NO_VENV:-}" ]]; then [[ -z "$PY_BIN" ]]; exit; fi',
         '[[ "$PY_BIN" -ef "$EXPECTED/seep-venv/bin/python" ]]',
         'ROOT="$PWD/copy here"', 'SCRIPT_DIR="$ROOT/setup"', 'TOOL_DIR="$ROOT/Tool"',
-        'merge_py=stub', 'err() { echo "$*" >&2; }',
-        section(source, 'protect_pi_files() {', '\n\n#'),
-        'protect_pi_files --check',
-        section(source, 'MERGE_JSON=', 'MERGE_RC='),
-        '[[ "$MERGE_JSON" == ok ]]',
-        'protect_pi_files',
+        'SKIP_PI=0', 'step() { :; }', 'ok() { :; }', 'err() { echo "$*" >&2; }',
+        section(source, 'protect_pi_files() {', '# ---------------------------------------------------------------- 6.'),
     ])
     (setup / 'probe.sh').write_bytes(probe.encode())
 
@@ -127,6 +129,7 @@ set -eu
 if [[ "$1" == -IB ]]; then
     [[ "$2" == "$PWD/copy here/setup/install_receipt.py" && "$3" == pi ]]
     [[ "$4" == --agent && "$5" == "$SEEP_AGENT_DIR" && "$6" == --source && "$7" == "$PWD/copy here/Tool" ]]
+    [[ "$8" == --check || ( "$8" == --template-python && "$9" -ef "$0" ) ]]
     # Check what native Python actually receives before allowing any fixture writes.
     "$TEST_PYTHON" -IB -c '
 from pathlib import Path
@@ -136,8 +139,10 @@ assert Path(sys.argv[2]) == Path.cwd() / "copy here/Tool"
 ' "$5" "$7"
     exec "$TEST_PYTHON" "$@"
 fi
-[[ "$6" == --target && "$7" == "$SEEP_AGENT_DIR/mcp.json" ]]
-echo ok
+[[ "$1" == "$PWD/copy here/setup/mcp-merge.py" && "$2" == --root && "$3" == "$PWD/copy here" ]]
+[[ "$4" == --python && "$5" -ef "$0" && "$6" == --target && "$7" == "$SEEP_AGENT_DIR/mcp.json" ]]
+[[ "$8" == --dry-run ]]
+exec "$TEST_PYTHON" -IB "$@"
 '''
 
 
@@ -148,7 +153,10 @@ class InstallCases:
         self.root = Path(temp.name)
         setup = self.root / "copy here/setup"
         setup.mkdir(parents=True)
-        shutil.copyfile(SETUP / "install_receipt.py", setup / "install_receipt.py")
+        for name in ("install_receipt.py", "mcp-merge.py"):
+            shutil.copyfile(SETUP / name, setup / name)
+        (setup.parent / "Tool/mcp").mkdir(parents=True)
+        (setup.parent / "Tool/mcp/mcp.json.template").write_bytes(b'{"mcpServers":{}}')
         demo = setup.parent / "Tool/skill/demo"
         demo.mkdir(parents=True)
         (demo / "new").write_bytes(b"fixture")
@@ -200,14 +208,19 @@ class InstallCases:
             steps = Counter(line[5:] for line in output.splitlines() if line.startswith('STEP='))
             # Two standalone probes, then three venv checks each on success and failure.
             self.assertEqual(steps, {"venv": 8, "pi": 2, "verify": 2, "generate-configs": 1,
-                                     "install-capabilities": 1, "install-ida": 1}, output)
+                                     "install-capabilities": 1, "install-ida": 1, "failed-apply": 1}, output)
         for agent in self.agents:
             demo = agent / "skills/demo"
             self.assertEqual((demo / "old").read_bytes(), b"unchanged")
             if agent == expected and (self.ps or not options.get("NO_VENV")):
                 self.assertEqual((demo / "new").read_bytes(), b"fixture")
+                if self.ps:
+                    settings = json.loads((agent / "settings.json").read_bytes())
+                    self.assertEqual(settings["packages"], ["npm:临时测试"])
             else:
                 self.assertFalse((demo / "new").exists())
+                self.assertFalse((agent / "settings.json").exists())
+                self.assertFalse((agent / "mcp.json").exists())
 
     def test_default(self):
         self.check(self.default)
