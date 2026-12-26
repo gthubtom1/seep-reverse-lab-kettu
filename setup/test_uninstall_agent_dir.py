@@ -276,6 +276,16 @@ class UninstallCases:
         self.assertFalse(self.calls.exists())
         self.assertEqual(self.agents(), before)
 
+    def check_unowned(self, selected, *options, excluded=()):
+        before = self.agents()
+        for mode in (self.dry, self.yes):
+            output = self.invoke(mode, *options)
+            self.assertIn(selected.name, output)
+            self.assertIn("无安装收据", output)
+            for name in ("lab-mode.flag", *excluded):
+                self.assertNotIn(name, output)
+            self.assertEqual(self.agents(), before, output)
+
     def test_legacy_keeps_same_name_skill_and_unlisted_children(self):
         self.env.update(SEEP_AGENT_DIR=self.seep.name)
         source = self.prompts.parent / "skill/demo"
@@ -284,43 +294,24 @@ class UninstallCases:
             folder.mkdir(parents=True)
             (folder / "example.txt").write_bytes(b"same")
         (installed / "personal.txt").write_bytes(b"local")
-        before = snapshot(installed)
-        self.assertNotIn("demo", self.invoke(self.dry))
-        self.invoke(self.yes)
-        self.assertEqual(snapshot(installed), before)
-        backup, = self.seep.glob("backup-uninstall-*")
-        self.assertEqual(set(snapshot(backup)), {Path("lab-mode.flag")})
+        self.check_unowned(self.seep, excluded=("demo",))
 
-    def round_trip(self, selected):
+    def check_legacy_restore(self, selected, files):
+        # Simulate a backup made by an older version, independently of uninstall.
+        backup = selected / "backup-uninstall-20261011-120000"
+        for name, data in files.items():
+            dest = backup / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(data)
         before = self.agents()
-        preview = self.invoke(self.dry)
-        self.assertIn("lab-mode.flag", preview)
-        self.assertIn(selected.name, preview)
-        self.assertEqual(self.agents(), before)
-
-        output = self.invoke(self.yes)
-        backups = list(selected.glob("backup-uninstall-*"))
-        self.assertEqual(len(backups), 1, output)
-        backup = backups[0]
-        expected = {p: data for p, data in before[selected].items() if p.name != "personal.bin"}
-        self.assertEqual(snapshot(backup), expected, output)
-        removed = self.agents()
-        for agent, files in before.items():
-            if agent != selected:
-                self.assertEqual(removed[agent], files)
-        for path, data in expected.items():
-            if data is not None:
-                self.assertFalse((selected / path).exists(), output)
-        self.assertEqual((selected / "personal.bin").read_bytes(), b"\x00\xff\n")
-
         relative = Path(os.path.relpath(backup, self.caller)).as_posix() + "/"
         preview = self.invoke(self.dry, self.restore, relative)
-        self.assertIn("lab-mode.flag", preview)
-        self.assertEqual(self.agents(), removed)
+        for name in files:
+            self.assertIn(Path(name).name, preview)
+        self.assertEqual(self.agents(), before)
         output = self.invoke(self.restore, relative)
-        backup_dir = Path(backup.name)
-        before[selected][backup_dir] = None
-        before[selected].update({backup_dir / p: data for p, data in expected.items()})
+        for name, data in files.items():
+            before[selected][Path(name)] = data
         self.assertEqual(self.agents(), before, output)
 
     def test_both_prefer_relative_seep(self):
@@ -329,7 +320,12 @@ class UninstallCases:
         for name in ("extensions/marker (test) [1].ts", "AGENTS.md", "SYSTEM.md"):
             for folder in (self.prompts, self.seep):
                 (folder / name).write_bytes(name.encode() + b"\x00\r\n")
-        self.round_trip(self.seep)
+        self.check_unowned(self.seep, excluded=("AGENTS.md", "SYSTEM.md", "marker (test) [1].ts"))
+        self.check_legacy_restore(self.seep, {
+            "extensions/marker (test) [1].ts": b"older version\x00\r\n",
+            "AGENTS.md": b"old agent file", "SYSTEM.md": b"old system file",
+            "lab-mode.flag": b"old flag",
+        })
 
     def test_preserve_user_files(self):
         self.env.update(SEEP_AGENT_DIR=self.seep.name)
@@ -343,18 +339,8 @@ class UninstallCases:
             for folder in (self.prompts, self.seep):
                 (folder / rel).write_bytes(b"same")
             os.link(linked / rel, self.root / name)
-        before = snapshot(self.seep)
-        preview = self.invoke(self.dry)
-        for path in before:
-            if path.suffix in (".ts", ".md"):
-                self.assertNotIn(path.name, preview)
-        self.invoke(self.yes)
-        flag = before.pop(Path("lab-mode.flag"))
-        backup, = self.seep.glob("backup-uninstall-*")
-        self.assertEqual(snapshot(backup), {Path("lab-mode.flag"): flag})
-        for path, data in before.items():
-            if data is not None:
-                self.assertEqual((self.seep / path).read_bytes(), data)
+        names = [p.name for p in snapshot(self.seep) if p.suffix in (".ts", ".md")]
+        self.check_unowned(self.seep, excluded=names)
 
     def test_mcp_preserves_other_fields(self):
         config = self.default / "mcp.json"
@@ -362,56 +348,58 @@ class UninstallCases:
                     "options": {"enabled": False, "tags": ["local"]}, "version": 3}
         expected["mcpServers"]["seep"] = {"args": ["seep_mcp_server.py"]}
         config.write_text(json.dumps(expected), encoding="utf-8")
-        self.invoke(self.yes)
-        del expected["mcpServers"]["seep"]
+        self.check_unowned(self.default, excluded=("-> seep",))
         self.assertEqual(json.loads(config.read_bytes()), expected)
 
-    def test_config_round_trip_in_custom_directory(self):
+    def test_manual_config_keeps_original_bytes_in_custom_directory(self):
         self.env.update(SEEP_AGENT_DIR=self.seep.name, PI_CODING_AGENT_DIR=str(self.pi))
-        mcp = self.seep / "mcp.json"
-        settings = self.seep / "settings.json"
-        services = {"personal": {"command": "fixture"}}
-        package = {"source": "npm:user", "extensions": ["local.ts"]}
-        mcp.write_text(json.dumps({"mcpServers": {**services, "seep": {"args": ["seep_mcp_server.py"]}}}),
-                       encoding="utf-8")
-        settings.write_text(json.dumps({"packages": ["npm:pi-open-tui", package]}), encoding="utf-8")
-        before = self.agents()
-        preview = self.invoke(self.dry)
-        self.assertIn("npm:pi-open-tui", preview)
-        self.assertIn("-> seep", preview)
-        self.assertEqual(self.agents(), before)
-        self.invoke(self.yes)
-        self.assertEqual(json.loads(mcp.read_bytes()), {"mcpServers": services})
-        self.assertEqual(json.loads(settings.read_bytes()), {"packages": [package]})
-        backup, = self.seep.glob("backup-uninstall-*")
-        self.invoke(self.restore, str(backup))
-        for name in ("mcp.json", "settings.json"):
-            self.assertEqual((self.seep / name).read_bytes(), before[self.seep][Path(name)])
-        for other in (self.default, self.pi):
-            self.assertEqual(snapshot(other), before[other])
+        # Exact names and argument substrings also occur in handwritten entries.
+        (self.seep / "mcp.json").write_bytes(
+            b'\xef\xbb\xbf{ "mcpServers" : {\r\n'
+            b'  "seep": {"args":["local/seep_mcp_server.py.old"]},\r\n'
+            b'  "js-reverse": {"args":["note:js-reverse-mcp"]},\r\n'
+            b'  "playwright": {"args":["@playwright/mcp"]},\r\n'
+            b'  "personal": {"args":["seep_mcp_server.py"]}}, "other": true }\r\n')
+        (self.seep / "settings.json").write_bytes(
+            b'\xef\xbb\xbf{ "packages": ["npm:pi-open-tui",\r\n'
+            b'    {"source":"npm:user","extensions":["local.ts"]}, "npm:pi-open-tui" ] }')
+        self.check_unowned(self.seep, excluded=("npm:pi-open-tui", "-> seep", "js-reverse", "playwright"))
+        self.check_legacy_restore(self.seep, {
+            "mcp.json": b'\xef\xbb\xbf{ "other": false }\r\n',
+            "settings.json": b'{ "packages": [] }\r\n',
+        })
+
+    def test_no_receipt_does_not_parse_or_rewrite_invalid_config(self):
+        (self.default / "mcp.json").write_bytes(b'{"unfinished":')
+        (self.default / "settings.json").write_bytes(b'\xff\x00')
+        self.check_unowned(self.default)
 
     def test_relative_pi(self):
         self.env.update(PI_CODING_AGENT_DIR=self.pi.name)
-        self.round_trip(self.pi)
+        self.check_unowned(self.pi)
+        self.check_legacy_restore(self.pi, {"lab-mode.flag": b"older\r\n"})
 
     def test_default(self):
-        self.round_trip(self.default)
+        self.check_unowned(self.default)
+        self.check_legacy_restore(self.default, {"lab-mode.flag": b"older\r\n"})
 
-    def test_purge_only_children_of_absolute_seep(self):
+    def test_purge_preserves_unowned_backups_and_profile(self):
         self.env.update(SEEP_AGENT_DIR=str(self.seep))
         for agent in (self.default, self.pi, self.seep):
             history = agent / "backup-old"
             history.mkdir()
             (history / "marker").write_bytes(b"old")
-        before = self.agents()
-        output = self.invoke(self.yes, "-Purge" if self.ps else "--purge")
-        self.assertEqual(snapshot(self.default), before[self.default])
-        self.assertEqual(snapshot(self.pi), before[self.pi])
-        self.assertFalse((self.seep / "backup-old").exists())
-        self.assertEqual((self.seep / "personal.bin").read_bytes(), b"\x00\xff\n")
-        backups = list(self.seep.glob("backup-uninstall-*/lab-mode.flag"))
-        self.assertEqual(len(backups), 1, output)
-        self.assertEqual(backups[0].read_bytes(), before[self.seep][Path("lab-mode.flag")])
+        dsh = Path(self.env["DSH_HOME"])
+        profile = dsh / "profiles/web"
+        profile.mkdir(parents=True)
+        (profile / "package.json").write_bytes(b'{"dsh":{"profile":{"bundles":["seep-lab"]}}}')
+        (profile / "cordis.patch.yml").write_bytes(b"- id: seep-workbench-boot\r\n- id: local\r\n")
+        (dsh / "seep-workbench.status.json").write_bytes(b"user data")
+        setup = Path(self.command[-1]).parent
+        (setup / "cordis.generated.yml").write_bytes(b"personal\r\n")
+        before = snapshot(dsh), snapshot(setup)
+        self.check_unowned(self.seep, "-Purge" if self.ps else "--purge", excluded=("backup-old",))
+        self.assertEqual((snapshot(dsh), snapshot(setup)), before)
 
     def test_empty_selection(self):
         self.env.update(SEEP_AGENT_DIR=str(self.seep), PI_CODING_AGENT_DIR=str(self.pi))
