@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -12,8 +13,13 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 INSTALLER = Path("setup/kettu-bot/install-kettu-bot.ps1")
 
-# Log each argument separately. Never execute a supplied script or import a package.
+# Only run the real JSON guard from the isolated copy. Stub dependency checks and all other helpers.
 PYTHON = r"""@echo off
+if /i "%~nx3"=="mcp-merge.py" (
+    "%GUARD_PYTHON%" %*
+    if errorlevel 1 exit /b 1
+    exit /b 0
+)
 >>calls echo [%~nx0]
 if "%~1"=="--version" (
     >>calls echo --version
@@ -64,6 +70,10 @@ $options = @{
     SkipIda = $true
 }
 if ($env:EXPLICIT) { $options.Python = $env:EXPLICIT }
+if ($env:FAKE_IDA) {
+    $options.SkipIda = $false
+    $options.IdaRoot = "$PWD\fixture"
+}
 foreach ($flag in $args) { $options[$flag] = $true }
 try { & .\setup\kettu-bot\install-kettu-bot.ps1 @options }
 catch { Write-Host $_.Exception.Message; exit 1 }
@@ -88,6 +98,7 @@ class Preflight:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.touch()
         shutil.copyfile(ROOT / INSTALLER, self.root / INSTALLER)
+        shutil.copyfile(ROOT / "setup/mcp-merge.py", self.root / "setup/mcp-merge.py")
         self.selected.write_text(PYTHON, encoding="ascii")
         fallback = PYTHON.replace("%VERSION_TEXT%", "Python 3.12.1").replace("%VERSION_RC%", "0")
         self.fallback.write_text(fallback, encoding="ascii")
@@ -96,14 +107,14 @@ class Preflight:
         scratch = self.root / "tmp"
         scratch.mkdir()
         self.env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR", "ComSpec", "PATHEXT")}
-        self.env.update(PATH=str(self.root / "bin"), USERPROFILE=str(scratch), HOME=str(scratch),
+        self.env.update(GUARD_PYTHON=sys.executable, PATH=str(self.root / "bin"), USERPROFILE=str(scratch), HOME=str(scratch),
                         TEMP=str(scratch), TMP=str(scratch), APPDATA=str(scratch), LOCALAPPDATA=str(scratch),
                         PSModuleAnalysisCachePath=str(scratch / "cache"), POWERSHELL_UPDATECHECK="Off",
                         POWERSHELL_TELEMETRY_OPTOUT="1", EXPLICIT=str(self.selected),
                         SEEP_PYTHON=str(self.fallback), VERSION_TEXT="Python 3.11.0", VERSION_RC="0",
                         RUNTIME_RC="0", DEPS_RC="0", REPAIR="yes")
 
-    def run_cli(self, *flags, error=None, **env):
+    def run_cli(self, *flags, error=None, existing=False, **env):
         result = subprocess.run([self.shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                                  "-File", "run.ps1", *flags], cwd=self.root, env={**self.env, **env},
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -114,7 +125,8 @@ class Preflight:
         if error:
             self.assertNotEqual(result.returncode, 0, self.calls)
             self.assertIn(error, output)
-            self.assertFalse((self.root / "out").exists(), "preflight created installation paths")
+            if not existing:
+                self.assertFalse((self.root / "out").exists(), "preflight created installation paths")
         else:
             self.assertEqual(result.returncode, 0, output[-550:])
         return output
@@ -185,6 +197,50 @@ class Preflight:
         notes = next(self.state.glob("*.md")).read_text(encoding="utf-8-sig")
         self.assertIn("跳过 MCP 登记", notes)
         self.assertNotIn("add_mcp_server", notes)
+
+    def test_skip_deps_prevents_optional_pip(self):
+        (self.root / "fixture").mkdir()
+        (self.root / "fixture/ida.exe").touch()
+        helper = 'param([string]$IdaRoot, [switch]$SkipPip)\n[IO.File]::WriteAllText("$PWD\\skip", [string]$SkipPip)'
+        (self.root / "setup/install-ida.ps1").write_text(helper, encoding="utf-8-sig")
+        self.run_cli("SkipDeps", "SkipSkills", FAKE_IDA="1")
+        self.assertEqual((self.root / "skip").read_text(), "True")
+
+    def test_invalid_or_conflicting_config_stops_before_copy(self):
+        self.agent.mkdir(parents=True)
+        (self.root / "ready").touch()
+        path = self.agent / "mcp.json"
+        for raw in (b'{', b'{"mcpServers":null}', b'{"x":1,"x":2}', b'\xff\xfe{}',
+                    b'{"mcpServers":{"seep":{"command":"private-value"}}}'):
+            with self.subTest(raw=raw):
+                path.write_bytes(raw)
+                output = self.run_cli("SkipDeps", "SkipSkills", error="配置保护", existing=True)
+                self.assertNotIn("private-value", output)
+                self.assertEqual(path.read_bytes(), raw)
+                self.assertEqual(list(self.agent.iterdir()), [path])
+                self.assertFalse(self.state.exists())
+
+    def test_user_fields_and_retry(self):
+        self.agent.mkdir(parents=True)
+        (self.root / "ready").touch()
+        path = self.agent / "mcp.json"
+        server = {"command": str(self.selected), "args": [str(self.root / "Tool/mcp/seep_mcp_server.py")],
+                  "env": {"CUSTOM": "private-value"}, "disabled": True, "timeout": 36}
+        data = {"mcpServers": {"seep": server, "elsewhere": {"url": "local-fixture"}}, "title": "已有配置"}
+        for _ in range(18):
+            data["extra"] = {"nested": data.get("extra", 1)}
+        original = json.dumps(data, ensure_ascii=False).encode("utf-8-sig")
+        path.write_bytes(original)
+        output = self.run_cli("SkipDeps", "SkipSkills")
+        self.assertNotIn("private-value", output)
+        self.assertEqual(next(self.agent.glob("backup-kettu-bot-*/mcp.json")).read_bytes(), original)
+        actual = json.loads(path.read_bytes())
+        self.assertIn("seep-js-reverse", actual["mcpServers"])
+        del actual["mcpServers"]["seep-js-reverse"]
+        self.assertEqual(actual, data)
+        before = path.read_bytes(), path.stat().st_mtime_ns
+        self.run_cli("SkipDeps", "SkipSkills")
+        self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), before)
 
     def test_auto_prefers_valid_env_without_mcp(self):
         self.run_cli("SkipDeps", "SkipSkills", EXPLICIT="", SEEP_PYTHON=str(self.selected))

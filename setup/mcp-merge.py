@@ -66,11 +66,16 @@ def checked_float(token):
     raise ValueError("JSON 数值无法无损回写")
 
 
-def parse_config(raw: str, *, template=False) -> dict:
+def parse_object(raw: str) -> dict:
     data = json.loads(raw, object_pairs_hook=unique_object,
                       parse_float=checked_float, parse_constant=checked_float)
     if not isinstance(data, dict):
         raise ValueError("顶层必须是对象")
+    return data
+
+
+def parse_config(raw: str, *, template=False) -> dict:
+    data = parse_object(raw)
     servers = data.get("mcpServers", None if template else {})
     if not isinstance(servers, dict):
         raise ValueError("mcpServers 必须是对象")
@@ -136,12 +141,14 @@ def launch(entry):
     return {key: entry[key] for key in ("command", "args") if key in entry}
 
 
-def merge(existing: dict, template: dict, ida_root: str | None, previous=None) -> tuple[dict, dict]:
+def merge(existing: dict, template: dict, ida_root: str | None, previous=None,
+          *, managed=None) -> tuple[dict, dict]:
     """仅在旧模板能逐字段核对当前启动配置时更新；模板未声明的字段留给用户。"""
     servers = existing.get("mcpServers", {}).copy()
     old_servers = previous["mcpServers"] if previous else {}
     added, updated = [], []
-    managed = MANAGED_ALWAYS + (("ida",) if ida_root else ())
+    if managed is None:
+        managed = MANAGED_ALWAYS + (("ida",) if ida_root else ())
     preserved = servers.keys() - set(managed)
     for name in managed + ADD_IF_ABSENT:
         if name not in template["mcpServers"]:
@@ -173,7 +180,94 @@ def merge(existing: dict, template: dict, ida_root: str | None, previous=None) -
     }
 
 
+def merge_packages(settings, defaults):
+    packages = settings.get("packages", [])
+    if not isinstance(packages, list) or not isinstance(defaults, list):
+        raise ValueError("packages 必须是数组")
+    # Pi 还允许用对象指定包的 source 和筛选条件，保留原对象，不重复加入同一来源。
+    sources = set()
+    for package in packages:
+        source = package.get("source") if isinstance(package, dict) else package
+        if not isinstance(source, str) or not source.strip():
+            raise ValueError("包来源必须是非空字符串")
+        sources.add(source.casefold())
+    missing = []
+    for name in defaults:
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("默认包名无效")
+        if name.casefold() not in sources:
+            missing.append(name)
+            sources.add(name.casefold())
+    return {**settings, "packages": packages + missing} if missing else settings
+
+
+def plan_pi_files(agent: Path, defaults: dict):
+    """PowerShell 只提供安装默认值。已有的用户数据始终由严格 JSON 解析器读取。"""
+    changes = []
+    for key, filename in (("mcpServers", "mcp.json"), ("packages", "settings.json")):
+        if key not in defaults:
+            continue
+        path = agent / filename
+        original = read_target(path)
+        raw = original.decode("utf-8-sig") if original is not None else "{}"
+        if key == "mcpServers":
+            current = parse_config(raw)
+            names = tuple(n for n in defaults[key] if n not in ADD_IF_ABSENT)
+            updated, _ = merge(current, defaults, None, managed=names)
+        else:
+            current = parse_object(raw)
+            updated = merge_packages(current, defaults[key])
+        if any(k.casefold() == key.casefold() and k != key for k in current):
+            raise ValueError(f"{filename} 字段大小写冲突")
+        if updated is not current:
+            payload = json.dumps(updated, indent=2, ensure_ascii=False, allow_nan=False).encode("utf-8")
+            changes.append((path, original, payload))
+    return changes
+
+
+def apply_pi_files(changes, backup_dir: Path):
+    # 两份配置都校验成功、旧文件与本次安装备份一致后才开始替换。
+    for path, original, _ in changes:
+        if read_target(backup_dir / path.name) != original:
+            raise OSError(f"{path.name} 与本次备份不一致，请重试")
+    written = []
+    try:
+        for path, original, payload in changes:
+            write_json(path, payload, original, backup=False)
+            written.append((path, original, payload))
+    except OSError:
+        for path, original, payload in reversed(written):
+            if read_target(path) != payload:
+                raise OSError(f"{path.name} 已被其他程序修改，请核对备份")
+            if original is None:
+                path.unlink()
+            else:
+                write_json(path, original, payload, backup=False)
+        raise
+
+
+def protect_pi(argv) -> int:
+    parser = argparse.ArgumentParser(description="校验 Pi 配置；指定本次备份目录后才写入")
+    parser.add_argument("agent", type=Path)
+    parser.add_argument("--backup-dir", type=Path)
+    args = parser.parse_args(argv)
+    try:
+        defaults = parse_config(sys.stdin.buffer.read().decode("utf-8-sig"), template=True)
+        changes = plan_pi_files(args.agent, defaults)
+        if args.backup_dir is not None:
+            apply_pi_files(changes, args.backup_dir)
+    except (ValueError, RecursionError, OSError) as exc:
+        print(f"[ERROR] Pi 配置保护：{exc}", file=sys.stderr)
+        return 1
+    print("OK")
+    return 0
+
+
 def main(argv=None) -> int:
+    if argv is None:
+        argv = sys.argv[1:]
+    if argv[:1] == ["protect-pi"]:
+        return protect_pi(argv[1:])
     default_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     ap = argparse.ArgumentParser(description="Seep mcp.json \u5b89\u5168\u589e\u91cf\u5408\u5e76\u5668")
     ap.add_argument("--root", default=default_root, help="\u5de5\u4f5c\u53f0\u6839\u76ee\u5f55")

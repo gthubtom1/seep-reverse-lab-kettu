@@ -4,7 +4,7 @@
 
   只新增安装流程；部署内容：
     1. Pi Agent 层：上游 prompts（seep-system.md / AGENTS.md）+ extensions + cmd-guard；
-       不修改 Pi 的 mcp.json / settings.json，不把技能写进 ~/.pi/agent/skills。
+       校验并增量合并 Pi 的 mcp.json，保留用户的同名配置和自定义字段。
     2. Kettu 层：上游 Tool/skill -> ~/.agents/skills（Kettu 共享技能）；
        生成 Kettu 官方 add_mcp_server 配置 state/kettu-mcp-add.json。
     3. 防卡死：安装 cmd-guard（SEEP 放宽预算），并把命令超时约定追加到已安装 AGENTS.md。
@@ -31,7 +31,8 @@ function Write-Warn([string]$Message) { Write-Host "    [!!] $Message" -Foregrou
 function Write-Info([string]$Message) { Write-Host "    [..] $Message" -ForegroundColor DarkGray }
 function Write-Step([string]$Message) { Write-Host "`n>>> $Message" -ForegroundColor Cyan }
 
-$Repo = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
+$Repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
+$AgentDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($AgentDir)
 $ToolDir = Join-Path $Repo 'Tool'
 $PromptDir = Join-Path $ToolDir 'prompts'
 if ([string]::IsNullOrWhiteSpace($StateRoot)) {
@@ -40,7 +41,8 @@ if ([string]::IsNullOrWhiteSpace($StateRoot)) {
 }
 $StateDir = Join-Path $StateRoot 'state'
 $BackupRoot = Join-Path $StateRoot 'backups'
-$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+$stamp = (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+$piBackup = Join-Path $AgentDir ("backup-kettu-bot-" + $stamp)
 
 foreach ($required in @(
         (Join-Path $PromptDir 'SYSTEM.md'),
@@ -193,7 +195,6 @@ function Backup-PiItem([string]$RelativePath, [string]$BackupDir, [ref]$Created)
 function Install-PiLayer {
     Write-Step '部署 Pi 提示词、扩展与 cmd-guard'
     New-Item -ItemType Directory -Path $AgentDir, (Join-Path $AgentDir 'extensions') -Force | Out-Null
-    $piBackup = Join-Path $AgentDir ("backup-kettu-bot-" + $stamp)
     $created = $false
     foreach ($rel in @('AGENTS.md', 'seep-system.md', 'SYSTEM.md', 'mcp.json', 'seep-inventory', 'extensions\security-audit-interceptor.ts', 'extensions\load-system-prompt.ts', 'extensions\cmd-guard')) {
         Backup-PiItem $rel $piBackup ([ref]$created)
@@ -294,7 +295,7 @@ function Install-SharedSkills {
     return $manifest
 }
 
-function Install-KettuMcpConfigs {
+function Get-KettuMcpServices {
     Write-Step '生成 Kettu MCP 配置'
     $services = [ordered]@{}
     $seepServer = Join-Path $ToolDir 'mcp\seep_mcp_server.py'
@@ -334,7 +335,7 @@ function Install-KettuMcpConfigs {
                 $tmpMcp = Join-Path $tmpAgent 'mcp.json'
                 [IO.File]::WriteAllText($tmpMcp, '{"mcpServers":{}}', (New-Object Text.UTF8Encoding $false))
                 Write-Info "检测到 IDA：$idaRoot，生成 IDA MCP 配置..."
-                & (Join-Path (Join-Path $Repo 'setup') 'install-ida.ps1') -IdaRoot $idaRoot 2>&1 | ForEach-Object { Write-Info "$_" }
+                & (Join-Path (Join-Path $Repo 'setup') 'install-ida.ps1') -IdaRoot $idaRoot -SkipPip:$SkipDeps 2>&1 | ForEach-Object { Write-Info "$_" }
                 if (Test-Path -LiteralPath $tmpMcp) {
                     $m = [IO.File]::ReadAllText($tmpMcp, [Text.Encoding]::UTF8) | ConvertFrom-Json
                     if ($m.mcpServers -and $m.mcpServers.ida -and $m.mcpServers.ida.command) {
@@ -353,6 +354,10 @@ function Install-KettuMcpConfigs {
         }
     }
 
+    return $services
+}
+
+function Write-KettuMcpConfigs([System.Collections.IDictionary]$Services) {
     $addMcp = [ordered]@{}
     foreach ($name in $services.Keys) {
         $servers = [ordered]@{}
@@ -363,36 +368,16 @@ function Install-KettuMcpConfigs {
     $addMcpPath = Join-Path $StateDir 'kettu-mcp-add.json'
     [IO.File]::WriteAllText($addMcpPath, (ConvertTo-Json -InputObject $addMcp -Depth 10), (New-Object Text.UTF8Encoding $false))
     Write-Ok "Kettu MCP 配置 -> $addMcpPath（$($services.Count) 项服务）"
-    Install-PiMcpServers $services
     return $addMcpPath
 }
 
-function Install-PiMcpServers([System.Collections.IDictionary]$Services) {
-    if (-not $Services -or $Services.Count -eq 0) { return }
-    Write-Step '合并 Pi mcp.json（SEEP 服务，保留已有配置）'
-    $mcpPath = Join-Path $AgentDir 'mcp.json'
-    $doc = $null
-    if (Test-Path -LiteralPath $mcpPath) {
-        try {
-            $raw = [IO.File]::ReadAllText($mcpPath, [Text.Encoding]::UTF8)
-            if ($raw.Length -gt 0 -and [int]$raw[0] -eq 0xFEFF) { $raw = $raw.Substring(1) }
-            $doc = $raw | ConvertFrom-Json
-        } catch {
-            Write-Warn "现有 mcp.json 解析失败，改用新文件：$($_.Exception.Message)"
-            $doc = $null
-        }
-    }
-    if (-not $doc) { $doc = [pscustomobject]@{} }
-    if (-not ($doc.PSObject.Properties.Name -contains 'mcpServers')) {
-        $doc | Add-Member -NotePropertyName 'mcpServers' -NotePropertyValue ([pscustomobject]@{}) -Force
-    }
-    foreach ($name in $Services.Keys) {
-        $entry = [pscustomobject]@{ command = $Services[$name].command; args = @($Services[$name].args) }
-        $doc.mcpServers | Add-Member -NotePropertyName $name -NotePropertyValue $entry -Force
-    }
-    $json = $doc | ConvertTo-Json -Depth 12
-    [IO.File]::WriteAllText($mcpPath, $json, (New-Object Text.UTF8Encoding $false))
-    Write-Ok "Pi mcp.json 已包含：$($Services.Keys -join ', ')"
+function Invoke-ConfigGuard([System.Collections.IDictionary]$Services, [switch]$Apply) {
+    $OutputEncoding = [Text.UTF8Encoding]::new($false)
+    $helper = Join-Path $Repo 'setup\mcp-merge.py'
+    $options = if ($Apply) { @('--backup-dir', $piBackup) }
+    $json = ConvertTo-Json -InputObject @{ mcpServers = $Services } -Depth 10 -Compress
+    $result = $json | & $script:KettuPython -I -B $helper protect-pi $AgentDir @options
+    if ($LASTEXITCODE -ne 0 -or $result -ne 'OK') { throw 'Pi 配置保护失败，请检查 mcp.json。' }
 }
 
 Write-Host @'
@@ -405,15 +390,23 @@ Write-Host @'
 Write-Step '解析 Python/Node 与依赖'
 $script:KettuPython = Resolve-KettuPython
 Write-Ok "Python: $script:KettuPython"
+# 在依赖步骤之前先拒绝损坏的用户文件；服务清单生成后再核对同名启动项。
+if (Test-Path -LiteralPath (Join-Path $AgentDir 'mcp.json')) { Invoke-ConfigGuard @{} }
 $script:KettuMcpReady = Initialize-KettuMcpDependency $script:KettuPython
-New-Item -ItemType Directory -Path $StateDir, $BackupRoot -Force | Out-Null
 $nodeCmd = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($nodeCmd) { Write-Ok "Node: $($nodeCmd.Source)" }
 if (-not $SkipDeps) { Ensure-Dependencies } else { Write-Info '已指定 -SkipDeps，跳过离线包解压与 js-reverse 构建' }
 
+$services = Get-KettuMcpServices
+if ($services.Count) { Invoke-ConfigGuard $services }
+New-Item -ItemType Directory -Path $StateDir, $BackupRoot -Force | Out-Null
 Install-PiLayer
 $manifest = Install-SharedSkills
-$addMcpPath = Install-KettuMcpConfigs
+if ($services.Count) {
+    Invoke-ConfigGuard $services -Apply
+    Write-Ok "Pi mcp.json 已包含：$($services.Keys -join '、')"
+}
+$addMcpPath = Write-KettuMcpConfigs $services
 
 $mcpNames = @()
 if (Test-Path -LiteralPath $addMcpPath) {
