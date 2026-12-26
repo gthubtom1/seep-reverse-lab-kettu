@@ -154,33 +154,90 @@ function Initialize-KettuMcpDependency([string]$base) {
     throw "Python 仍不能 import mcp：$base。请手动运行 setup\install-python.ps1 后重试。"
 }
 
-function Expand-ZipToParent([string]$ZipPath, [string]$ParentDir, [string]$MarkerDir, [string]$Label) {
-    if (Test-Path -LiteralPath $MarkerDir) { Write-Info "$Label 依赖已存在，跳过解压"; return }
-    if (-not (Test-Path -LiteralPath $ZipPath)) { Write-Warn "$Label 缺少离线包：$ZipPath"; return }
-    if (-not (Test-Path -LiteralPath $ParentDir)) { New-Item -ItemType Directory -Path $ParentDir -Force | Out-Null }
-    Write-Info "解压 $Label（Expand-Archive，首次可能较慢）..."
-    Expand-Archive -Path $ZipPath -DestinationPath $ParentDir -Force
+function Test-DependencyFile([string]$Path) {
+    # 先检查父目录，再访问文件；跳过依赖时也只接受非空普通文件。
+    $relative = $Path.Substring($Repo.Length + 1)
+    $current = $Repo
+    foreach ($part in ($relative -split '[\\/]')) {
+        $current = Join-Path $current $part
+        if (-not (Test-Path -LiteralPath $current)) { return $false }
+        Assert-PlainSource $current
+    }
+    $item = Get-Item -LiteralPath $current -Force
+    return (-not $item.PSIsContainer -and $item.Length -gt 0)
+}
+
+function Test-PackageMarker([string]$Modules) {
+    if (-not (Test-Path -LiteralPath $Modules -PathType Container)) { return $false }
+    Assert-PlainSource $Modules
+    foreach ($pkg in (Get-ChildItem -LiteralPath $Modules -Directory -Force)) {
+        if ($pkg.Name.StartsWith('.')) { continue }
+        if ($pkg.Name.StartsWith('@')) {
+            Assert-PlainSource $pkg.FullName
+            foreach ($child in (Get-ChildItem -LiteralPath $pkg.FullName -Directory -Force)) {
+                if (Test-DependencyFile (Join-Path $child.FullName 'package.json')) { return $true }
+            }
+        } elseif (Test-DependencyFile (Join-Path $pkg.FullName 'package.json')) { return $true }
+    }
+    return $false
+}
+
+function Assert-BuildFreshness([string]$Entry, $LatestInput) {
+    if ($LatestInput -and $LatestInput.LastWriteTimeUtc -gt (Get-Item -LiteralPath $Entry).LastWriteTimeUtc) {
+        throw "构建入口早于 $($LatestInput.FullName)，请核对并移走旧 build 后重试。"
+    }
 }
 
 function Ensure-Dependencies {
-    $safeDir = Join-Path $ToolDir 'mcp\Tool\safe'
-    Expand-ZipToParent (Join-Path $safeDir 'js-reverse-mcp\node_modules.zip') (Join-Path $safeDir 'js-reverse-mcp') (Join-Path $safeDir 'js-reverse-mcp\node_modules') 'js-reverse-mcp'
-    Expand-ZipToParent (Join-Path $safeDir 'playwright-mcp\node_modules.zip') (Join-Path $safeDir 'playwright-mcp') (Join-Path $safeDir 'playwright-mcp\node_modules') 'playwright-mcp'
-    Expand-ZipToParent (Join-Path $safeDir 'ida-pro-mcp\venv.zip') (Join-Path $safeDir 'ida-pro-mcp') (Join-Path $safeDir 'ida-pro-mcp\.venv') 'ida-pro-mcp venv'
+    & (Join-Path $Repo 'setup\extract-deps.ps1') -Python $script:KettuPython
+    if ($LASTEXITCODE -ne 0) { throw "extract-deps.ps1 返回码 $LASTEXITCODE" }
 
-    $jsDir = Join-Path $safeDir 'js-reverse-mcp'
-    $jsIndex = Join-Path $jsDir 'build\src\index.js'
-    if (-not (Test-Path -LiteralPath $jsIndex) -and (Test-Path -LiteralPath (Join-Path $jsDir 'node_modules'))) {
-        $npm = Get-Command npm.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-        if (-not $npm) { $npm = Get-Command npm -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 }
-        if ($npm) {
-            Write-Step '构建 js-reverse-mcp（npm run build）'
-            Push-Location $jsDir
-            try { & $npm.Source run build 2>&1 | ForEach-Object { Write-Info "$_" } } finally { Pop-Location }
-            if (-not (Test-Path -LiteralPath $jsIndex)) { Write-Warn 'js-reverse-mcp 构建后未找到 build\src\index.js' }
-        } else {
-            Write-Warn '未找到 npm，无法构建 js-reverse-mcp（可稍后手动 npm run build）'
+    $jsDir = Join-Path $ToolDir 'mcp\Tool\safe\js-reverse-mcp'
+    $build = Join-Path $jsDir 'build'
+    $jsIndex = Join-Path $build 'src\index.js'
+    $latest = $null
+    foreach ($inputName in @('src', 'package.json', 'tsconfig.json')) {
+        $source = Join-Path $jsDir $inputName
+        if (-not (Test-Path -LiteralPath $source)) { continue }
+        Assert-PlainSource $source -Tree
+        foreach ($file in (Get-ChildItem -LiteralPath $source -File -Recurse -Force)) {
+            if (-not $latest -or $file.LastWriteTimeUtc -gt $latest.LastWriteTimeUtc) { $latest = $file }
         }
+    }
+    if (Test-DependencyFile $jsIndex) {
+        Assert-BuildFreshness $jsIndex $latest
+        return
+    }
+
+    if (Test-Path -LiteralPath $build) {
+        Assert-PlainSource $build
+        if (-not (Test-Path -LiteralPath $build -PathType Container) -or
+            (Get-ChildItem -LiteralPath $build -Force | Select-Object -First 1)) {
+            throw "缺少有效的 build\src\index.js，已保留原文件，请核对并移走 $build 后重试。"
+        }
+    }
+    if (-not (Test-DependencyFile (Join-Path $jsDir 'package.json'))) { throw "缺少 $jsDir\package.json" }
+    $npm = Get-Command npm.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $npm) { $npm = Get-Command npm -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 }
+    if (-not $npm) { throw '缺少 build\src\index.js，且未找到 npm。' }
+
+    Write-Step '构建 js-reverse-mcp（npm run build）'
+    try {
+        Push-Location -LiteralPath $jsDir
+        try {
+            & $npm.Source run build 2>&1 | ForEach-Object { Write-Info "$_" }
+            if ($LASTEXITCODE -ne 0) { throw "npm run build 返回码 $LASTEXITCODE" }
+        } finally { Pop-Location }
+        if (-not (Test-DependencyFile $jsIndex)) { throw '构建后缺少有效的 build\src\index.js' }
+        Assert-BuildFreshness $jsIndex $latest
+    } catch {
+        # 仅隔离本次产生的目录，避免失败留下的入口在重试时通过检查。
+        if (Test-Path -LiteralPath $build -PathType Container) {
+            $failed = Join-Path $jsDir ('.failed-build-' + [guid]::NewGuid().ToString('N'))
+            [IO.Directory]::Move($build, $failed)
+            Write-Warn "失败构建已保留在 $failed"
+        }
+        throw
     }
 }
 
@@ -303,16 +360,16 @@ function Get-KettuMcpServices {
 
     $jsDir = Join-Path $ToolDir 'mcp\Tool\safe\js-reverse-mcp'
     $jsIndex = Join-Path $jsDir 'build\src\index.js'
-    if ($nodeExe -and (Test-Path -LiteralPath $jsIndex)) {
+    if ($nodeExe -and (Test-DependencyFile $jsIndex) -and (Test-PackageMarker (Join-Path $jsDir 'node_modules'))) {
         $services['seep-js-reverse'] = [ordered]@{ command = $nodeExe; args = @($jsIndex, '--isolated') }
     } else {
-        Write-Warn 'js-reverse-mcp 未就绪（缺 build\src\index.js 或 Node），跳过 seep-js-reverse；可运行 npm run build 后重跑本脚本。'
+        Write-Warn 'js-reverse-mcp 未就绪（缺 build\src\index.js、依赖标记或 Node），跳过 seep-js-reverse；可运行 npm run build 后重跑本脚本。'
     }
 
     $pwDir = Join-Path $ToolDir 'mcp\Tool\safe\playwright-mcp'
     $pwCli = Join-Path $pwDir 'cli.js'
     $pwNm = Join-Path $pwDir 'node_modules'
-    if ($nodeExe -and (Test-Path -LiteralPath $pwCli) -and (Test-Path -LiteralPath $pwNm)) {
+    if ($nodeExe -and (Test-DependencyFile $pwCli) -and (Test-PackageMarker $pwNm)) {
         $services['seep-playwright'] = [ordered]@{ command = $nodeExe; args = @($pwCli, '--browser', 'chrome', '--headless', '--isolated') }
     } else {
         Write-Warn 'playwright-mcp 未就绪（缺 cli.js/node_modules 或 Node），跳过 seep-playwright'

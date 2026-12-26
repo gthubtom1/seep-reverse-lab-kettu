@@ -250,6 +250,8 @@ if (Test-ReceiptFile (Join-Path $AgentDir '.seep-install-receipt.json')) {
     $receiptArgs = @('-IB', $helper, 'remove', '--agent', $AgentDir)
     if ($KeepSkills) { $receiptArgs += '--keep-skills' }
     if ($KeepPrompts) { $receiptArgs += '--keep-prompts' }
+    if ($KeepMcp) { $receiptArgs += '--keep-mcp' }
+    if ($KeepPackages) { $receiptArgs += '--keep-packages' }
 
     Write-Step '按安装收据预览将要移除的内容'
     $preview = @(& python @receiptArgs)

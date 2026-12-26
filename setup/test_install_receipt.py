@@ -50,6 +50,90 @@ class Receipt(unittest.TestCase):
         self.assertEqual(p.returncode != 0, fail, p.stderr.decode(errors='replace'))
         return p.stdout.decode().splitlines()
 
+    def install_defaults(self, defaults, *, only_config=False, fail=False):
+        args = ['config', '--agent', self.agent] if only_config else [*self.pi, '--defaults']
+        result = subprocess.run([sys.executable, '-IB', HELPER, *args], cwd=self.base,
+                                input=core.encode(defaults), capture_output=True, timeout=15)
+        self.assertEqual(result.returncode != 0, fail, result.stderr)
+
+    def test_config_uninstall_preview_keep_flags_restore_and_retry(self):
+        mcp = put(self.agent / 'mcp.json', b'{"mcpServers":{"local":{"command":"mine"}},"mine":false}')
+        settings = put(self.agent / 'settings.json', b'{"theme":"test","packages":["npm:mine"]}')
+        defaults = {'mcpServers': {'local': {'command': 'mine'}, 'new': {'command': 'inert',
+                    'env': {'CUSTOM': 'private-value'}}}, 'packages': ['npm:mine', 'npm:added']}
+        self.install_defaults(defaults)
+        before = tree(self.agent)
+        self.assertNotIn(b'private-value', self.receipt.read_bytes())
+        self.assertEqual(json.loads(self.receipt.read_bytes())['schema_version'], 2)
+        self.install_defaults(defaults)
+        self.assertEqual(len(list(self.agent.glob('backup-pi-*'))), 1)
+        preview = self.cli(*self.remove, '--keep-skills', '--keep-mcp')
+        self.assertEqual(preview, ['settings.json: packages[1]'])
+        self.assertEqual(tree(self.agent), before)
+        self.cli(*self.remove, '--keep-skills', '--keep-packages', '--apply')
+        self.assertEqual(json.loads(mcp.read_bytes()), {'mcpServers': {'local': {'command': 'mine'}}, 'mine': False})
+        self.assertEqual(before['settings.json'], settings.read_bytes())
+        backup, = self.agent.glob('backup-uninstall-*')
+        self.cli('recover', '--agent', self.agent, '--backup', backup, '--apply')
+        self.assertEqual(tree(self.agent), before)
+        self.cli(*self.remove, '--apply')
+        self.assertEqual(json.loads(settings.read_bytes()), {'theme': 'test', 'packages': ['npm:mine']})
+        self.assertEqual(self.cli(*self.remove), [])
+
+    def test_config_only_keeps_legacy_files_and_manual_changes(self):
+        self.cli(*self.pi)
+        mcp = put(self.agent / 'mcp.json', b'{"mcpServers":{"old":{"command":"inert-old"}}}')
+        defaults = {'mcpServers': {key: {'command': 'inert-' + key} for key in ('new', 'old', 'changed')},
+                    'packages': ['npm:twice', 'npm:manual']}
+        self.install_defaults(defaults, only_config=True)
+        self.assertTrue(self.dst.exists())
+        data = json.loads(mcp.read_bytes())
+        data['mcpServers']['changed']['disabled'] = True
+        mcp.write_bytes(core.encode(data))
+        settings = put(self.agent / 'settings.json', b'{"packages":["npm:twice","npm:twice",{"source":"npm:manual"}]}')
+        old = settings.read_bytes()
+        self.cli(*self.remove, '--apply')
+        self.assertEqual(settings.read_bytes(), old)
+        del data['mcpServers']['new']
+        self.assertEqual(json.loads(mcp.read_bytes()), data)
+        self.assertFalse(self.dst.exists())
+
+    def test_uninstall_releases_missing_and_changed_claims(self):
+        self.install_defaults({'mcpServers': {'new': {'command': 'inert'}}, 'packages': ['npm:one']},
+                              only_config=True)
+        original = tree(self.agent)
+        (self.agent / 'settings.json').unlink()
+        put(self.agent / 'mcp.json', b'{"mcpServers":{"new":{"command":"mine"}}}')
+        before = tree(self.agent)
+        self.assertEqual(len(self.cli(*self.remove)), 2)
+        self.assertEqual(before, tree(self.agent))
+        self.cli(*self.remove, '--apply')
+        self.assertNotIn('config', json.loads(self.receipt.read_bytes()))
+        for name in ('mcp.json', 'settings.json'):
+            put(self.agent / name, original[name])
+        before = tree(self.agent)
+        self.assertEqual(self.cli(*self.remove, '--apply'), [])
+        self.assertEqual(before, tree(self.agent))
+
+    def test_bad_config_receipt_cannot_remove_files(self):
+        self.install_defaults({'mcpServers': {}, 'packages': ['npm:one']})
+        doc = json.loads(self.receipt.read_bytes())
+        valid = doc['config']['packages'][0]
+        for invalid in ([], ['bad'], [valid, valid], [17]):
+            doc['config']['packages'] = invalid
+            self.receipt.write_bytes(core.encode(doc))
+            before = tree(self.agent)
+            self.cli(*self.remove, '--apply', fail=True)
+            self.assertEqual(before, tree(self.agent))
+
+    def test_invalid_owned_config_blocks_ordinary_file_deletion(self):
+        self.install_defaults({'mcpServers': {'fixture': {'command': 'inert'}}, 'packages': ['npm:extra']})
+        for invalid in (b'{', b'{"packages":true}', b'{"packages":[],"packages":[]}'):
+            put(self.agent / 'settings.json', invalid)
+            before = tree(self.agent)
+            self.cli(*self.remove, '--apply', fail=True)
+            self.assertEqual(before, tree(self.agent))
+
     def test_preview_rename_empty_directory_and_repeat(self):
         (self.file.parent / 'empty').mkdir()
         self.cli(*self.pi, '--check')

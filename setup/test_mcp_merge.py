@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -32,6 +33,8 @@ class MergeTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(prefix="merge-")
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
+        self.merge = self.root / MERGE.name
+        shutil.copyfile(MERGE, self.merge)
         self.template = self.root / "fixture.json"
         self.template.write_text(json.dumps(TEMPLATE), encoding="utf-8")
         self.target = self.root / "agent" / "mcp.json"
@@ -53,7 +56,7 @@ sys.argv.pop(0)
 with patch(operation, side_effect=OSError('simulated failure')):
     runpy.run_path(sys.argv[0], run_name='__main__')
 """, failure])
-        cmd.extend([str(MERGE), "--root", str(self.root), "--python", r"C:\Py\python.exe",
+        cmd.extend([str(self.merge), "--root", str(self.root), "--python", r"C:\Py\python.exe",
                     "--template", str(self.template), "--target", str(self.target),
                     "--json", *options])
         return subprocess.run(cmd, env=self.env, cwd=self.root, capture_output=True,
@@ -214,10 +217,120 @@ with patch(operation, side_effect=OSError('simulated failure')):
     def test_template_validation(self):
         self.seed({"mine": 1})
         for raw in (b'[]', b'{"mcpServers":null}', b'{"mcpServers":{"seep":{}}}',
+                    b'{"mcpServers":{}}', b'{"mcpServers":{"unknown":{"command":"fixture"}}}',
                     b'{"mcpServers":{"seep":{"command":"\xff"}}}'):
             with self.subTest(raw=raw):
                 self.template.write_bytes(raw)
                 self.rejected(code=2)
+
+    def protect(self, defaults):
+        proc = subprocess.run([sys.executable, "-IB", "-X", "utf8", str(self.merge),
+                               "protect-pi", str(self.target.parent)], cwd=self.root, env=self.env,
+                              input=json.dumps(defaults), capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.strip(), "OK")
+        return proc.stderr
+
+    def test_empty_defaults_are_only_valid_on_stdin(self):
+        self.seed({"keep": 1})
+        before = self.snapshot()
+        self.protect({"mcpServers": {}})
+        self.protect({"mcpServers": {"fixture": {"command": "demo"}}})
+        self.assertEqual(self.snapshot(), before)
+        previous = self.root / "old.json"
+        previous.write_bytes(b'{"mcpServers":{}}')
+        self.rejected("--previous-template", str(previous), code=2)
+
+    def test_cli_default_root_precedence(self):
+        for key in ("SEEP_AGENT_DIR", "PI_CODING_AGENT_DIR"):
+            self.env.pop(key, None)
+        for variable, name in ((None, ".pi/agent"), ("PI_CODING_AGENT_DIR", "pi dir"),
+                               ("SEEP_AGENT_DIR", "temporary")):
+            if variable:
+                self.env[variable] = name
+            proc = subprocess.run([sys.executable, "-IB", "-X", "utf8", str(self.merge),
+                                   "--template", str(self.template), "--json"], cwd=self.root,
+                                  env=self.env, capture_output=True)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertTrue((self.root / name / "mcp.json").is_file())
+
+    def test_aliases_keep_first_entry_in_either_order(self):
+        plan = runpy.run_path(str(self.merge))["plan_pi_files"]
+        plain = {name: {"command": "fake-first", "args": [name]}
+                 for name in ("js-reverse", "playwright", "ida")}
+        prefixed = {"seep-" + name: {"command": "fake-second", "args": [name]} for name in plain}
+        plain["seep"] = {"command": "D:/dummy/run", "args": ["D:/dummy/one"]}
+        prefixed["seep"] = {"command": r"D:\dummy\run", "args": [r"D:\dummy\one"]}
+        for first, second in ((plain, prefixed), (prefixed, plain)):
+            with self.subTest(first=list(first)):
+                self.target.unlink(missing_ok=True)
+                [(path, old, payload)] = plan(self.target.parent, {"mcpServers": first})
+                self.assertIsNone(old)
+                self.assertEqual(json.loads(payload), {"mcpServers": first})
+                path.write_bytes(payload)
+                before = self.snapshot()
+                for defaults in (second, first, second):
+                    self.assertEqual(plan(path.parent, {"mcpServers": defaults}), [])
+                self.assertEqual(self.snapshot(), before)
+
+    def test_custom_alias_keeps_disabled_state_and_does_not_authorize_update(self):
+        entry = {"command": "fixture", "args": ["one"]}
+        defaults = {"mcpServers": {"sample": entry}}
+        user = {**entry, "env": {"KEY": "private-value"}, "enabled": False}
+        self.seed({"mcpServers": {"custom": user, "another": entry}})
+        before = self.snapshot()
+        warnings = self.protect(defaults)
+        for marker in ("禁用", "多个", "别名"):
+            self.assertIn(marker, warnings)
+        self.assertNotIn("private-value", warnings)
+        self.assertEqual(self.snapshot(), before)
+        plan = runpy.run_path(str(self.merge))["plan_pi_files"]
+        different = {"command": "fixture", "args": ["two"]}
+        self.seed({"mcpServers": {"custom": different}})
+        [(_, _, payload)] = plan(self.target.parent, defaults)
+        self.assertEqual(json.loads(payload)["mcpServers"], {"custom": different, "sample": entry})
+        self.seed({"mcpServers": {"custom": user, "sample": different}})
+        with self.assertRaisesRegex(ValueError, "归属冲突"):
+            plan(self.target.parent, defaults)
+
+    def test_package_versions_filters_scopes_and_local_sources(self):
+        plan = runpy.run_path(str(self.merge))["plan_pi_files"]
+        settings = self.target.with_name("settings.json")
+        local = settings.parent / "local copy"
+        local.mkdir()
+        (local / "package.json").write_bytes(b'{"name":"@demo/local","version":"1.0.0"}')
+        (settings.parent / "other.ts").touch()
+        packages = [
+            "npm:fixture@1.0.2",
+            {"source": "npm:@demo/thing@beta", "extensions": [], "skills": ["!private"], "extra": [1, 2]},
+            {"source": "./local copy", "enabled": False}, "file:../vendor/spare", "./other.ts",
+        ]
+        settings.write_bytes(json.dumps({"packages": packages, "theme": "mine"}).encode("utf-8-sig"))
+        defaults = {"mcpServers": {}, "packages": ["npm:fixture", "npm:@demo/thing", "npm:@demo/local",
+                                                 "npm:spare", "npm:@other/thing", "npm:@other/thing@2"]}
+        self.assertIn("筛选", self.protect(defaults))
+        [(path, old, payload)] = plan(settings.parent, defaults)
+        self.assertEqual(path, settings)
+        self.assertEqual(old, settings.read_bytes())
+        self.assertEqual(json.loads(payload), {"packages": packages + ["npm:@other/thing"], "theme": "mine"})
+        settings.write_bytes(payload)
+        self.assertEqual(plan(settings.parent, defaults), [])
+
+    def test_candidate_clients_preserved_with_diagnostics(self):
+        settings = self.target.with_name("settings.json")
+        defaults = {"mcpServers": {}, "packages": ["npm:pi-mcp-extension"]}
+        plan = runpy.run_path(str(self.merge))["plan_pi_files"]
+        clients = [{"source": "npm:@fixture/pi-mcp-client@2", "disabled": True},
+                   "./vendor/pi-mcp-adapter"]
+        for count in (1, 2):
+            settings.write_bytes(json.dumps({"packages": clients[:count]}).encode())
+            before = self.snapshot()
+            warnings = self.protect(defaults)
+            self.assertIn("禁用", warnings)
+            self.assertIn("跳过新增客户端", warnings)
+            self.assertEqual("多个" in warnings, count == 2)
+            self.assertEqual(plan(settings.parent, defaults), [])
+            self.assertEqual(self.snapshot(), before)
 
     def test_previous_must_match_both_fields(self):
         previous = self.root / "previous.json"
@@ -265,7 +378,7 @@ with patch(operation, side_effect=OSError('simulated failure')):
                 self.rejected(code=2, message="simulated failure", failure=operation)
 
     def test_second_write_failure_restores_existing_or_absent_file(self):
-        guard = runpy.run_path(str(MERGE))
+        guard = runpy.run_path(str(self.merge))
         backup = self.target.parent / "backup"
         backup.mkdir()
         settings = self.target.with_name("settings.json")
@@ -297,7 +410,7 @@ with patch(operation, side_effect=OSError('simulated failure')):
         (backup / settings.name).write_bytes(b'{}')
         settings.write_bytes(b'{"custom":true}')
         before = self.snapshot()
-        result = subprocess.run([sys.executable, "-IB", str(MERGE), "protect-pi", str(self.target.parent),
+        result = subprocess.run([sys.executable, "-IB", str(self.merge), "protect-pi", str(self.target.parent),
                                  "--backup-dir", str(backup)], env=self.env, cwd=self.root, capture_output=True,
                                 input=b'{"mcpServers":{"sample":{"command":"fixture"}},"packages":["other"]}')
         self.assertEqual(result.returncode, 1, result.stderr)
