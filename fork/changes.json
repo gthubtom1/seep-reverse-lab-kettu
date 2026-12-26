@@ -9,6 +9,9 @@
       "owner": "fork 维护者",
       "paths": ["INSTALL-KETTU.md", "setup/kettu-bot/README.md"],
       "upstream_dependencies": [
+        {"path": "setup/install_receipt.py", "kind": "file", "trigger": "#03/#09/#16 核对配置归属、保留开关、外部模板和归档校验边界"},
+        {"path": "setup/dependency_integrity.py", "kind": "file", "trigger": "#03/#09/#16 核对配置归属、保留开关、外部模板和归档校验边界"},
+        {"path": "setup/install.sh", "kind": "file", "trigger": "#03/#09/#16 核对配置归属、保留开关、外部模板和归档校验边界"},
         {"path": "Tool/prompts/SYSTEM.md", "kind": "file", "trigger": "核对源文件与目标副本说明"},
         {"path": "Tool/prompts/AGENTS.md", "kind": "file", "trigger": "核对追加约定与文档"},
         {"path": "Tool/skill", "kind": "tree", "trigger": "核对展平范围说明"},
@@ -16,6 +19,7 @@
         {"path": "Tool/prompts/extensions", "kind": "tree", "trigger": "扩展入口变化时复核部署说明"}
       ],
       "acceptance": [
+        "#03/#09/#16 核对配置归属、保留开关、外部模板和归档校验边界。",
         "#03/#04/#07/#12 检查两份说明的 Git blob 一致，复核目录优先级、收据路径、备份及恢复命令。",
         "#02b 5d0f29c：两份入口说明同步配置拒写、备份核验和 SkipDeps 语义，确认两个 Git blob 一致。",
         "python -B fork/check.py --local HEAD：清点路径及引入历史；另需逐项对照脚本默认参数及写入目标",
@@ -40,10 +44,12 @@
     },
     {
       "id": "KETTU-INSTALL",
-      "purpose": "保留 Kettu 文件部署适配入口。#05 84f9ca466e3545b9cd37a1a7a9802c3764262269 在写入状态前校验 Python 3.11+ 及隔离运行能力，单独判断 mcp 依赖和本次可配置的服务。",
+      "purpose": "保留 Kettu 文件部署适配入口。#05 84f9ca466e3545b9cd37a1a7a9802c3764262269 在写入状态前校验 Python 3.11+ 及隔离运行能力，单独判断 mcp 依赖和本次可配置的服务。#16 对照模拟依赖预检、标记文件和旧构建处理，另跑 python -IB setup/test_dependency_integrity.py -v。",
       "owner": "fork 安装维护者",
       "paths": ["setup/kettu-bot/install-kettu-bot.ps1"],
       "upstream_dependencies": [
+        {"path": "setup/extract-deps.ps1", "kind": "file", "trigger": "#16 对照模拟依赖预检、标记文件和旧构建处理，另跑 python -IB setup/test_dependency_integrity.py -v"},
+        {"path": "setup/dependency_integrity.py", "kind": "file", "trigger": "#16 对照模拟依赖预检、标记文件和旧构建处理，另跑 python -IB setup/test_dependency_integrity.py -v"},
         {"path": "setup/install_receipt.py", "kind": "file", "trigger": "复核收据格式、CLI 参数、失败时的退出码与文件保护范围"},
         {"path": "setup/mcp-merge.py", "kind": "file", "trigger": "核对安装前检查、启动冲突与同名字段保护，确认原件与备份相符后才替换"},
         {"path": "Tool/prompts/SYSTEM.md", "kind": "file", "trigger": "复制的提示文本变化"},
@@ -57,7 +63,7 @@
         {"path": "Tool/mcp/Tool/safe/playwright-mcp", "kind": "tree", "trigger": "解压布局或 cli.js 入口变化"},
         {"path": "Tool/mcp/Tool/safe/ida-pro-mcp", "kind": "tree", "trigger": "venv 压缩包布局变化"}
       ],
-      "acceptance": ["#03/#04 同时核对收据、目录选择、共享同名冲突、重叠根、库存脚本缺失时的摘要。", "#02b 5d0f29c：坏配置与同名冲突在复制前退出，深层自定义字段保留，重试不重写，SkipDeps 传递 SkipPip。", "python -IB setup/test_kettu_python_preflight.py -v（Windows PowerShell 和 PowerShell 7 各 23 项）", "核对无效解释器在写入前失败，缺依赖时按 SkipDeps 降级或修复后复查。摘要 python、degraded、mcp_services 和 pi_mcp 反映解释器、依赖和本次配置，宿主登记、实际调用与服务连通须另验。"],
+      "acceptance": ["#16 对照模拟依赖预检、标记文件和旧构建处理，另跑 python -IB setup/test_dependency_integrity.py -v。", "#03/#04 同时核对收据、目录选择、共享同名冲突、重叠根、库存脚本缺失时的摘要。", "#02b 5d0f29c：坏配置与同名冲突在复制前退出，深层自定义字段保留，重试不重写，SkipDeps 传递 SkipPip。", "python -IB setup/test_kettu_python_preflight.py -v（Windows PowerShell 和 PowerShell 7 各 23 项）", "核对无效解释器在写入前失败，缺依赖时按 SkipDeps 降级或修复后复查。摘要 python、degraded、mcp_services 和 pi_mcp 反映解释器、依赖和本次配置，宿主登记、实际调用与服务连通须另验。"],
       "introduction": {"method": "first-add", "expected_commit": "2d9e044db4febc351e3a30f79a87e5db5e62a9d2"},
       "remove_when": "上游入口具备等效预检、降级及摘要行为，双引擎回归、隔离部署、配置保留和宿主实际调用验收均通过"
     },
@@ -111,7 +117,7 @@
       "owner": "fork 维护者",
       "paths": ["fork/README.md"],
       "upstream_dependencies": [],
-      "acceptance": ["python -B -m unittest discover -s fork/tests -v；核对文档命令与 CLI 参数。22 个新增与 11 个 ID 对应 01 单独引入时的清单"],
+      "acceptance": ["python -B -m unittest discover -s fork/tests -v；核对文档命令与 CLI 参数。第六轮对照 36 个新增、21 个修改与 37 个 ID"],
       "introduction": {"method": "first-add", "expected_commit": "eecd523c330dcac1da7d0732f6e9c50964319d4b"},
       "remove_when": "fork 退役或由验收过的等效维护文档替代"
     },
@@ -182,10 +188,11 @@
     },
     {
       "id": "UPDATE-DRYRUN-EXIT",
-      "purpose": "让更新预览在外部调用前退出，向调用者传递必选步骤失败，区分可选失败和主动跳过。#07a d862778ed91b0667186d447141708900dedda650 修复 setup/update.ps1 与 setup/update.sh 的目录选择，保留检查和子脚本共用启动时确定的根。",
+      "purpose": "让更新预览在外部调用前退出，向调用者传递必选步骤失败，区分可选失败和主动跳过。#07a d862778ed91b0667186d447141708900dedda650 修复 setup/update.ps1 与 setup/update.sh 的目录选择，保留检查和子脚本共用启动时确定的根。#06/#09 在解压或安装依赖前预检；显式模板需用于预检与写入，跳过 Pi 不要求模板。",
       "owner": "fork 维护者",
       "paths": ["update.ps1", "setup/update.ps1", "setup/update.sh", "setup/install.sh"],
       "upstream_dependencies": [
+        {"path": "setup/dependency_integrity.py", "kind": "file", "trigger": "#06/#09 在解压或安装依赖前预检；显式模板需用于预检与写入，跳过 Pi 不要求模板"},
         {"path": "setup/install_receipt.py", "kind": "file", "trigger": "复核收据格式、CLI 参数、失败时的退出码与文件保护范围"},
         {"path": "setup/install.ps1", "kind": "file", "trigger": "参数、目标根或返回码改变时核对更新调用和数据保留检查"},
         {"path": "setup/verify.ps1", "kind": "file", "trigger": "核对 Detailed 返回码和 #07b 验证脚本选根与更新入口传参的一致性"},
@@ -198,7 +205,7 @@
         {"path": "setup/dsh-merge.py", "kind": "file", "trigger": "复核可选回退失败的报告"},
         {"path": "setup/verify-dsh.py", "kind": "file", "trigger": "复核跳过 DSH 时的自检条件"}
       ],
-      "acceptance": ["#07d Bash 安装预检必须只读，锁住模拟配置后须撤回普通文件并停止后续步骤。", "python -B -m unittest discover -s setup -p test_update_dryrun_exit.py -v（23 项，含原 14 项）", "#06 历史：PowerShell 双根漏报，默认根 A 与 SEEP_AGENT_DIR 指向的 B 不同，替身只删 B 的虚构服务时仍退出 0，同根退出 1。", "#07a 复验：PowerShell 直调及根入口只删 B 的模拟服务均退出 1，B 的 models.json 丢失也退出 1。Bash 以 PI_CODING_AGENT_DIR 选择 B，服务丢失退出 1。", "#07b 验证脚本自身选根见 VERIFY-AGENT-DIR。"],
+      "acceptance": ["#06/#09 在解压或安装依赖前预检；显式模板需用于预检与写入，跳过 Pi 不要求模板。", "#07d Bash 安装预检必须只读，锁住模拟配置后须撤回普通文件并停止后续步骤。", "python -B -m unittest discover -s setup -p test_update_dryrun_exit.py -v（26 项，含原 14 项）", "#06 历史：PowerShell 双根漏报，默认根 A 与 SEEP_AGENT_DIR 指向的 B 不同，替身只删 B 的虚构服务时仍退出 0，同根退出 1。", "#07a 复验：PowerShell 直调及根入口只删 B 的模拟服务均退出 1，B 的 models.json 丢失也退出 1。Bash 以 PI_CODING_AGENT_DIR 选择 B，服务丢失退出 1。", "#07b 验证脚本自身选根见 VERIFY-AGENT-DIR。"],
       "introduction": {"method": "first-change", "expected_commit": "20c7db67fee60092c4252bb0fa4a303517a3b3b7"},
       "remove_when": "上游预览和退出码行为等价，两种 shell 的目录优先级、子脚本传参和双根保留检查均通过离线回归"
     },
@@ -208,13 +215,15 @@
       "owner": "fork 维护者",
       "paths": ["setup/test_update_dryrun_exit.py"],
       "upstream_dependencies": [
+        {"path": "setup/dependency_integrity.py", "kind": "file", "trigger": "#06/#09 在解压或安装依赖前预检；显式模板需用于预检与写入，跳过 Pi 不要求模板"},
+        {"path": "setup/mcp-merge.py", "kind": "file", "trigger": "#06/#09 在解压或安装依赖前预检；显式模板需用于预检与写入，跳过 Pi 不要求模板"},
         {"path": "setup/install_receipt.py", "kind": "file", "trigger": "复核收据格式、CLI 参数、失败时的退出码与文件保护范围"},
         {"path": "update.ps1", "kind": "file", "trigger": "参数、调用顺序或退出码改变时复核替身和断言"},
         {"path": "setup/update.ps1", "kind": "file", "trigger": "目录优先级、传参、调用顺序或退出码改变时复核替身和断言"},
         {"path": "setup/update.sh", "kind": "file", "trigger": "目录优先级、传参、调用顺序或退出码改变时复核替身和断言"},
         {"path": "setup/install.sh", "kind": "file", "trigger": "参数、调用顺序或退出码改变时复核替身和断言"}
       ],
-      "acceptance": ["#07d Bash 安装预检必须只读，锁住模拟配置后须撤回普通文件并停止后续步骤。", "python -B -m unittest discover -s setup -p test_update_dryrun_exit.py -v（23 项，临时根与替身）", "核对预览零写入、必选失败、SEEP_AGENT_DIR 优先于 PI_CODING_AGENT_DIR 再回落至默认根、相对路径、双根丢失及 PowerShell 调用者环境恢复。"],
+      "acceptance": ["#06/#09 在解压或安装依赖前预检；显式模板需用于预检与写入，跳过 Pi 不要求模板。", "#07d Bash 安装预检必须只读，锁住模拟配置后须撤回普通文件并停止后续步骤。", "python -B -m unittest discover -s setup -p test_update_dryrun_exit.py -v（26 项，临时根与替身）", "核对预览零写入、必选失败、SEEP_AGENT_DIR 优先于 PI_CODING_AGENT_DIR 再回落至默认根、相对路径、双根丢失及 PowerShell 调用者环境恢复。"],
       "introduction": {"method": "first-add", "expected_commit": "20c7db67fee60092c4252bb0fa4a303517a3b3b7"},
       "remove_when": "上游提供覆盖两种 shell 和根入口的等效离线回归，含双根漏报复现和环境恢复"
     },
@@ -246,7 +255,7 @@
     },
     {
       "id": "PI-SNAPSHOT-VALIDITY",
-      "purpose": "校验快照版本、根、范围和指纹，原子写出有效结果。采集失败时终止后续比较，防止沿用旧快照。",
+      "purpose": "校验快照版本、根、范围和指纹，原子写出有效结果。采集失败时终止后续比较，防止沿用旧快照。#03 Pi 兼容 v1 和含配置指纹的 v2 收据；共享根不接受配置收据。",
       "owner": "fork 维护者",
       "paths": ["setup/dsh-isolated-setup.ps1", "setup/pi-agent-snapshot.py"],
       "upstream_dependencies": [
@@ -255,7 +264,7 @@
         {"path": "setup/install.sh", "kind": "file", "trigger": "核对脚本写入范围和 agent 根覆盖参数"},
         {"path": "setup/kettu-bot/install-kettu-bot.ps1", "kind": "file", "trigger": "核对扩展和工具清单的落盘位置"}
       ],
-      "acceptance": ["#12 支持旧版 Pi 快照；共享根需显式指定，只比较有效收据与列明项，坏收据不得覆盖旧输出。", "python -B -m unittest discover -s setup -p test_pi_agent_snapshot.py -v（23 项）", "临时根核对无漂移返回 0、漂移返回 1、无法验证返回 2。用替身执行 PowerShell 快照片段，核对失败即停和旧文件保护。"],
+      "acceptance": ["#03 Pi 兼容 v1 和含配置指纹的 v2 收据；共享根不接受配置收据。", "#12 支持旧版 Pi 快照；共享根需显式指定，只比较有效收据与列明项，坏收据不得覆盖旧输出。", "python -B -m unittest discover -s setup -p test_pi_agent_snapshot.py -v（23 项）", "临时根核对无漂移返回 0、漂移返回 1、无法验证返回 2。用替身执行 PowerShell 快照片段，核对失败即停和旧文件保护。"],
       "introduction": {"method": "first-change", "expected_commit": "a62cbb51bf030dcf47ca2c7675a92731f221a95e"},
       "remove_when": "上游提供等效采集、格式校验和失败中止语义，并通过离线回归"
     },
@@ -269,7 +278,7 @@
         {"path": "setup/dsh-isolated-setup.ps1", "kind": "file", "trigger": "快照调用边界或退出码改变时复查片段提取与调用顺序"},
         {"path": "setup/pi-agent-snapshot.py", "kind": "file", "trigger": "版本、采集范围或错误约定改变时复核样本与预期"}
       ],
-      "acceptance": ["#12 支持旧版 Pi 快照；共享根需显式指定，只比较有效收据与列明项，坏收据不得覆盖旧输出。", "python -B -m unittest discover -s setup -p test_pi_agent_snapshot.py -v（23 项）"],
+      "acceptance": ["#03 Pi 兼容 v1 和含配置指纹的 v2 收据；共享根不接受配置收据。", "#12 支持旧版 Pi 快照；共享根需显式指定，只比较有效收据与列明项，坏收据不得覆盖旧输出。", "python -B -m unittest discover -s setup -p test_pi_agent_snapshot.py -v（23 项）"],
       "introduction": {"method": "first-add", "expected_commit": "a62cbb51bf030dcf47ca2c7675a92731f221a95e"},
       "remove_when": "上游等效测试覆盖快照格式、采集失败和调用端中止"
     },
@@ -296,27 +305,31 @@
       "owner": "fork 安装维护者",
       "paths": ["setup/test_kettu_python_preflight.py"],
       "upstream_dependencies": [
+        {"path": "setup/extract-deps.ps1", "kind": "file", "trigger": "#16 对照模拟依赖预检、标记文件和旧构建处理，另跑 python -IB setup/test_dependency_integrity.py -v"},
+        {"path": "setup/dependency_integrity.py", "kind": "file", "trigger": "#16 对照模拟依赖预检、标记文件和旧构建处理，另跑 python -IB setup/test_dependency_integrity.py -v"},
         {"path": "setup/install_receipt.py", "kind": "file", "trigger": "复核收据格式、CLI 参数、失败时的退出码与文件保护范围"},
         {"path": "setup/mcp-merge.py", "kind": "file", "trigger": "核对安装前检查、启动冲突与同名字段保护，确认原件与备份相符后才替换"},
         {"path": "setup/kettu-bot/install-kettu-bot.ps1", "kind": "file", "trigger": "解释器选择、跳过参数、状态文件或服务枚举变化时核对断言"},
         {"path": "setup/install-python.ps1", "kind": "file", "trigger": "依赖修复参数、环境变量或返回码变化时核对替身"}
       ],
-      "acceptance": ["#03/#04 同时核对收据、目录选择、共享同名冲突、重叠根、库存脚本缺失时的摘要。", "#02b 5d0f29c：坏配置与同名冲突在复制前退出，深层自定义字段保留，重试不重写，SkipDeps 传递 SkipPip。", "python -IB setup/test_kettu_python_preflight.py -v（Windows PowerShell 和 PowerShell 7 各 23 项）", "核对 3.11 边界、显式失败、自动回落、运行时异常、依赖失败与修复、跳过组合和空服务清单。仅验模拟输出，宿主实际调用另验。"],
+      "acceptance": ["#16 对照模拟依赖预检、标记文件和旧构建处理，另跑 python -IB setup/test_dependency_integrity.py -v。", "#03/#04 同时核对收据、目录选择、共享同名冲突、重叠根、库存脚本缺失时的摘要。", "#02b 5d0f29c：坏配置与同名冲突在复制前退出，深层自定义字段保留，重试不重写，SkipDeps 传递 SkipPip。", "python -IB setup/test_kettu_python_preflight.py -v（Windows PowerShell 和 PowerShell 7 各 23 项）", "核对 3.11 边界、显式失败、自动回落、运行时异常、依赖失败与修复、跳过组合和空服务清单。仅验模拟输出，宿主实际调用另验。"],
       "introduction": {"method": "first-add", "expected_commit": "84f9ca466e3545b9cd37a1a7a9802c3764262269"},
       "remove_when": "上游提供覆盖预检失败零写入、依赖降级和服务摘要的等效双引擎离线测试"
     },
     {
       "id": "MCP-MERGE-GUARD",
-      "purpose": "#02a 保护 Python 合并器，#02b 为 PowerShell 入口提供相同的 JSON 校验和受保护写入。保留用户字段和第三方条目，已有受管条目的启动配置需要变更时，按独立旧模板核验 command 和 args，冲突时停止写入。",
+      "purpose": "#02a 保护 Python 合并器，#02b 为 PowerShell 入口提供相同的 JSON 校验和受保护写入。保留用户字段和第三方条目，已有受管条目的启动配置需要变更时，按独立旧模板核验 command 和 args，冲突时停止写入。#02/#10/#11 核对空模板拒写、别名双顺序、禁用项、固定版本、筛选对象及本地包去重。",
       "owner": "fork 维护者",
       "paths": ["setup/mcp-merge.py"],
       "upstream_dependencies": [
+        {"path": "setup/install-ida.ps1", "kind": "file", "trigger": "#02/#10/#11 核对空模板拒写、别名双顺序、禁用项、固定版本、筛选对象及本地包去重"},
+        {"path": "setup/install_receipt.py", "kind": "file", "trigger": "#02/#10/#11 核对空模板拒写、别名双顺序、禁用项、固定版本、筛选对象及本地包去重"},
         {"path": "setup/kettu-bot/install-kettu-bot.ps1", "kind": "file", "trigger": "复核传入的默认项、预检、备份和写入顺序"},
         {"path": "setup/install-pi.ps1", "kind": "file", "trigger": "复核传入的默认项、预检、备份和写入顺序"},
         {"path": "Tool/mcp/mcp.json.template", "kind": "file", "trigger": "默认模板或占位符变化时复核启动字段与旧版归属依据"},
         {"path": "setup/install.sh", "kind": "file", "trigger": "复核目标路径、冲突返回码和旧模板来源。当前调用方仍需通过 --previous-template 提供独立且已展开占位符的旧模板"}
       ],
-      "acceptance": ["#02b 5d0f29c：模拟备份后变更和第二个文件写入失败，已有配置逐字节恢复，初装则撤销创建。", "python -IB setup/test_mcp_merge.py -v（22 项，模拟模板和临时目标）", "核对缺少或不匹配的归属依据时拒绝更改启动配置，匹配后仅更新指定启动字段。复验备份、重试、预览和写入失败保留原件。需要变更已有启动路径时，调用方仍需独立的旧模板凭据。"],
+      "acceptance": ["#02/#10/#11 核对空模板拒写、别名双顺序、禁用项、固定版本、筛选对象及本地包去重。", "#02b 5d0f29c：模拟备份后变更和第二个文件写入失败，已有配置逐字节恢复，初装则撤销创建。", "python -IB setup/test_mcp_merge.py -v（28 项，模拟模板和临时目标）", "核对缺少或不匹配的归属依据时拒绝更改启动配置，匹配后仅更新指定启动字段。复验备份、重试、预览和写入失败保留原件。需要变更已有启动路径时，调用方仍需独立的旧模板凭据。"],
       "introduction": {"method": "first-change", "expected_commit": "6cd5e6b6697f252a2f4f9c23a5f7484b6a432070"},
       "remove_when": "上游 Python 合并器具备等效归属校验、用户字段保护、备份和失败处理，且通过离线回归和调用方旧模板交接验收"
     },
@@ -326,24 +339,29 @@
       "owner": "fork 维护者",
       "paths": ["setup/test_mcp_merge.py"],
       "upstream_dependencies": [
+        {"path": "setup/install-ida.ps1", "kind": "file", "trigger": "#02/#10/#11 核对空模板拒写、别名双顺序、禁用项、固定版本、筛选对象及本地包去重"},
+        {"path": "setup/install_receipt.py", "kind": "file", "trigger": "#02/#10/#11 核对空模板拒写、别名双顺序、禁用项、固定版本、筛选对象及本地包去重"},
         {"path": "setup/mcp-merge.py", "kind": "file", "trigger": "命令行、归属规则、备份或返回码变化时核对临时样本与断言"},
         {"path": "Tool/mcp/mcp.json.template", "kind": "file", "trigger": "核对模拟模板字段和仅缺失时添加的服务范围"}
       ],
-      "acceptance": ["#02b 5d0f29c：模拟备份后变更和第二个文件写入失败，已有配置逐字节恢复，初装则撤销创建。", "python -IB setup/test_mcp_merge.py -v（22 项）", "核对损坏数据、同名冲突、独立旧模板、遗漏 args、深层字段、BOM、幂等重试、预览、强制重建边界及模拟 I/O 失败。"],
+      "acceptance": ["#02/#10/#11 核对空模板拒写、别名双顺序、禁用项、固定版本、筛选对象及本地包去重。", "#02b 5d0f29c：模拟备份后变更和第二个文件写入失败，已有配置逐字节恢复，初装则撤销创建。", "python -IB setup/test_mcp_merge.py -v（28 项）", "核对损坏数据、同名冲突、独立旧模板、遗漏 args、深层字段、BOM、幂等重试、预览、强制重建边界及模拟 I/O 失败。"],
       "introduction": {"method": "first-change", "expected_commit": "6cd5e6b6697f252a2f4f9c23a5f7484b6a432070"},
       "remove_when": "上游提供等效 Python CLI 离线测试，覆盖归属冲突、保留用户数据、重试和失败零写入"
     },
     {
       "id": "PI-PS-CONFIG-GUARD",
-      "purpose": "#02b 在普通 Pi 安装入口同时检查两份 JSON，保护非默认字段、包对象和原始字节，失败时终止后续安装。",
+      "purpose": "#02b 在普通 Pi 安装入口同时检查两份 JSON，保护非默认字段、包对象和原始字节，失败时终止后续安装。#06 必选步骤失败立即停止，可选失败单独报告。",
       "owner": "fork 安装维护者",
       "paths": ["setup/install.ps1", "setup/install-pi.ps1"],
       "upstream_dependencies": [
+        {"path": "setup/extract-deps.ps1", "kind": "file", "trigger": "#06 必选步骤失败立即停止，可选失败单独报告"},
+        {"path": "setup/generate-configs.ps1", "kind": "file", "trigger": "#06 必选步骤失败立即停止，可选失败单独报告"},
+        {"path": "setup/verify.ps1", "kind": "file", "trigger": "#06 必选步骤失败立即停止，可选失败单独报告"},
         {"path": "setup/install_receipt.py", "kind": "file", "trigger": "复核收据格式、CLI 参数、失败时的退出码与文件保护范围"},
         {"path": "setup/mcp-merge.py", "kind": "file", "trigger": "复核两份配置的校验和失败恢复"},
         {"path": "setup/install-python.ps1", "kind": "file", "trigger": "核对解释器可用性和退出码"}
       ],
-      "acceptance": ["#03/#04 校验预检及正式写入使用同一份默认值，第二份配置失败时整批还原。", "python -IB setup/test_pi_config_preservation.py -v（双 PowerShell 共 22 项）", "在临时目录以损坏配置调用安装总入口，核对返回非零且后续脚本未执行。"],
+      "acceptance": ["#06 必选步骤失败立即停止，可选失败单独报告。另跑 python -IB setup/test_install_exit.py -v（22 项）。", "#03/#04 校验预检及正式写入使用同一份默认值，第二份配置失败时整批还原。", "python -IB setup/test_pi_config_preservation.py -v（双 PowerShell 共 22 项）", "在临时目录以损坏配置调用安装总入口，核对返回非零且后续脚本未执行。"],
       "introduction": {"method": "first-change", "expected_commit": "5d0f29c6571fb7e8b0175be5dc2907e674faa784"},
       "remove_when": "上游两级安装入口均能拒绝冲突、保留个人设置并通过离线回归"
     },
@@ -363,17 +381,18 @@
     },
     {
       "id": "UNINSTALL-AGENT-DIR",
-      "purpose": "#07c 让预览、卸载与恢复选择同一目录。ae64cfa 补充同名文件内容和链接检查，保护用户修改的扩展、提示文件及 MCP 其他字段。",
+      "purpose": "#07c 让预览、卸载与恢复选择同一目录。ae64cfa 补充同名文件内容和链接检查，保护用户修改的扩展、提示文件及 MCP 其他字段。#03 测试配置卸载、保留字段及备份恢复，预览不能改动原件。",
       "owner": "fork 安装维护者",
       "paths": ["setup/uninstall.ps1", "setup/uninstall.sh"],
       "upstream_dependencies": [
+        {"path": "setup/mcp-merge.py", "kind": "file", "trigger": "#03 测试配置卸载、保留字段及备份恢复，预览不能改动原件"},
         {"path": "setup/install_receipt.py", "kind": "file", "trigger": "复核收据格式、CLI 参数、失败时的退出码与文件保护范围"},
         {"path": "setup/verify.ps1", "kind": "file", "trigger": "复核 PowerShell 目录选择顺序"},
         {"path": "setup/verify.sh", "kind": "file", "trigger": "复核 Bash 目录选择顺序"},
         {"path": "Tool/prompts", "kind": "tree", "trigger": "核对提示文件与扩展复制来源"},
         {"path": "setup/install-pi.ps1", "kind": "file", "trigger": "核对备份布局及文件归属"}
       ],
-      "acceptance": ["#03 收据卸载与新格式恢复不可退回旧逻辑；三端用真实助手跑安装、改名、卸载及恢复，快照应无漂移。", "python -IB setup/test_uninstall_agent_dir.py -v（Git Bash、Windows PowerShell 和 PowerShell 7 各 19 项）", "核对双根优先级、相对路径、空清单、预览零写入、备份恢复、深度清理范围、用户扩展与 MCP 其他字段保留。4bbde5a 覆盖带空格、圆括号和方括号目录的两份 JSON 预览、清理与恢复，以及对象形式的包记录。"],
+      "acceptance": ["#03 测试配置卸载、保留字段及备份恢复，预览不能改动原件。", "#03 收据卸载与新格式恢复不可退回旧逻辑；三端用真实助手跑安装、改名、卸载及恢复，快照应无漂移。", "python -IB setup/test_uninstall_agent_dir.py -v（Git Bash、Windows PowerShell 和 PowerShell 7 各 19 项）", "核对双根优先级、相对路径、空清单、预览零写入、备份恢复、深度清理范围、用户扩展与 MCP 其他字段保留。4bbde5a 覆盖带空格、圆括号和方括号目录的两份 JSON 预览、清理与恢复，以及对象形式的包记录。"],
       "introduction": {"method": "first-change", "expected_commit": "0f912038749a5facc7a4a68334609e663d154516"},
       "remove_when": "上游统一双端选根、备份恢复和文件保护，且通过隔离回归"
     },
@@ -383,21 +402,23 @@
       "owner": "fork 安装维护者",
       "paths": ["setup/test_uninstall_agent_dir.py"],
       "upstream_dependencies": [
+        {"path": "setup/mcp-merge.py", "kind": "file", "trigger": "#03 测试配置卸载、保留字段及备份恢复，预览不能改动原件"},
         {"path": "setup/pi-agent-snapshot.py", "kind": "file", "trigger": "比对恢复前的基线与恢复后的完整快照"},
         {"path": "setup/install_receipt.py", "kind": "file", "trigger": "复核收据格式、CLI 参数、失败时的退出码与文件保护范围"},
         {"path": "setup/uninstall.ps1", "kind": "file", "trigger": "核对预览、备份与恢复的测试夹具"},
         {"path": "setup/uninstall.sh", "kind": "file", "trigger": "核对预览、备份与恢复的测试夹具"}
       ],
-      "acceptance": ["#03 收据卸载与新格式恢复不可退回旧逻辑；三端用真实助手跑安装、改名、卸载及恢复，快照应无漂移。", "python -IB setup/test_uninstall_agent_dir.py -v（Git Bash、Windows PowerShell 和 PowerShell 7 各 19 项）", "核对双根优先级、相对路径、空清单、预览零写入、备份恢复、深度清理范围、用户扩展与 MCP 其他字段保留。4bbde5a 覆盖带空格、圆括号和方括号目录的两份 JSON 预览、清理与恢复，以及对象形式的包记录。"],
+      "acceptance": ["#03 测试配置卸载、保留字段及备份恢复，预览不能改动原件。", "#03 收据卸载与新格式恢复不可退回旧逻辑；三端用真实助手跑安装、改名、卸载及恢复，快照应无漂移。", "python -IB setup/test_uninstall_agent_dir.py -v（Git Bash、Windows PowerShell 和 PowerShell 7 各 19 项）", "核对双根优先级、相对路径、空清单、预览零写入、备份恢复、深度清理范围、用户扩展与 MCP 其他字段保留。4bbde5a 覆盖带空格、圆括号和方括号目录的两份 JSON 预览、清理与恢复，以及对象形式的包记录。"],
       "introduction": {"method": "first-add", "expected_commit": "0f912038749a5facc7a4a68334609e663d154516"},
       "remove_when": "上游提供覆盖两套目录和用户文件保护的三种解释器回归"
     },
     {
       "id": "INSTALL-RECEIPT",
-      "purpose": "#03/#04 分根记录实际写入范围，安装和卸载逐文件比对，备份完毕后写入，失败时逆序恢复。",
+      "purpose": "#03/#04 分根记录实际写入范围，安装和卸载逐文件比对，备份完毕后写入，失败时逆序恢复。#03 只登记实际新增的条目；手改、重复或缺失项放弃归属，保留开关和恢复应保留对应收据。",
       "owner": "fork 安装维护者",
       "paths": ["setup/install_receipt.py"],
       "upstream_dependencies": [
+        {"path": "setup/install-ida.ps1", "kind": "file", "trigger": "#03 只登记实际新增的条目；手改、重复或缺失项放弃归属，保留开关和恢复应保留对应收据"},
         {"path": "setup/install.ps1", "kind": "file", "trigger": "核对配置预检、收据范围与备份恢复契约"},
         {"path": "setup/install-pi.ps1", "kind": "file", "trigger": "核对配置预检、收据范围与备份恢复契约"},
         {"path": "setup/install.sh", "kind": "file", "trigger": "核对配置预检、收据范围与备份恢复契约"},
@@ -406,7 +427,7 @@
         {"path": "setup/uninstall.ps1", "kind": "file", "trigger": "核对配置预检、收据范围与备份恢复契约"},
         {"path": "setup/uninstall.sh", "kind": "file", "trigger": "核对配置预检、收据范围与备份恢复契约"}
       ],
-      "acceptance": ["python -IB setup/test_install_receipt.py -v（16 项）", "在合成目录验证旧安装、源改名、空目录、链接与根重叠、后续手改、锁冲突、备份失败、多根写入撤回与恢复重试。"],
+      "acceptance": ["#03 只登记实际新增的条目；手改、重复或缺失项放弃归属，保留开关和恢复应保留对应收据。", "python -IB setup/test_install_receipt.py -v（21 项）", "在合成目录验证旧安装、源改名、空目录、链接与根重叠、后续手改、锁冲突、备份失败、多根写入撤回与恢复重试。"],
       "introduction": {"method": "first-add", "expected_commit": "2e83d20389b39f7f1fb3fe4cf10397a0c3779596"},
       "remove_when": "上游按真实文件归属保护安装、更新和卸载，具备同等故障恢复能力"
     },
@@ -416,11 +437,12 @@
       "owner": "fork 安装维护者",
       "paths": ["setup/test_install_receipt.py"],
       "upstream_dependencies": [
+        {"path": "setup/install-ida.ps1", "kind": "file", "trigger": "#03 只登记实际新增的条目；手改、重复或缺失项放弃归属，保留开关和恢复应保留对应收据"},
         {"path": "setup/install_receipt.py", "kind": "file", "trigger": "核对恢复日志、写入失败和临时目录边界"},
         {"path": "setup/mcp-merge.py", "kind": "file", "trigger": "核对恢复日志、写入失败和临时目录边界"},
         {"path": "setup/kettu-bot/install_shared_skills.py", "kind": "file", "trigger": "核对恢复日志、写入失败和临时目录边界"}
       ],
-      "acceptance": ["python -IB setup/test_install_receipt.py -v（16 项）", "在合成目录验证旧安装、源改名、空目录、链接与根重叠、后续手改、锁冲突、备份失败、多根写入撤回与恢复重试。"],
+      "acceptance": ["#03 只登记实际新增的条目；手改、重复或缺失项放弃归属，保留开关和恢复应保留对应收据。", "python -IB setup/test_install_receipt.py -v（21 项）", "在合成目录验证旧安装、源改名、空目录、链接与根重叠、后续手改、锁冲突、备份失败、多根写入撤回与恢复重试。"],
       "introduction": {"method": "first-add", "expected_commit": "2e83d20389b39f7f1fb3fe4cf10397a0c3779596"},
       "remove_when": "上游提供同等覆盖的离线故障测试"
     },
@@ -452,6 +474,92 @@
       "acceptance": ["python -IB setup/test_install_agent_dir.py -v（Git Bash、Windows PowerShell 和 PowerShell 7 共 18 项）", "核对环境优先级、相对目录、含方括号路径、用户数据保留与子进程环境恢复。"],
       "introduction": {"method": "first-add", "expected_commit": "7e2a1123246ca48f17896f13c7f4582c0389d7b9"},
       "remove_when": "上游提供同等三端目录选择回归"
+    },
+    {
+      "id": "INSTALL-EXIT-TESTS",
+      "purpose": "#06 检查安装总入口准确传递必要步骤失败并区分可选项、跳过项。",
+      "owner": "fork 安装维护者",
+      "paths": ["setup/test_install_exit.py"],
+      "upstream_dependencies": [
+        {"path": "setup/install.ps1", "kind": "file", "trigger": "核对失败后的停止顺序、退出码和最终提示"},
+        {"path": "setup/extract-deps.ps1", "kind": "file", "trigger": "核对失败后的停止顺序、退出码和最终提示"},
+        {"path": "setup/dependency_integrity.py", "kind": "file", "trigger": "核对失败后的停止顺序、退出码和最终提示"},
+        {"path": "setup/verify.ps1", "kind": "file", "trigger": "核对失败后的停止顺序、退出码和最终提示"}
+      ],
+      "acceptance": ["python -IB setup/test_install_exit.py -v（两版 PowerShell 共 22 项）", "用临时脚本检查退出 17、异常、缺少子脚本、失效解释器和损坏归档，后续步骤不得执行。"],
+      "introduction": {"method": "first-add", "expected_commit": "5700d7294cf625a68003c72df05972f0a5ef0d15"},
+      "remove_when": "上游覆盖双 PowerShell 总入口的必要及可选失败路径"
+    },
+    {
+      "id": "OPTIONAL-CONFIG-GUARD",
+      "purpose": "#02 统一可选入口的配置预检、备份和新增项收据，拒写受损或冲突的用户配置。",
+      "owner": "fork 安装维护者",
+      "paths": ["setup/install-ida.ps1"],
+      "upstream_dependencies": [
+        {"path": "setup/install.ps1", "kind": "file", "trigger": "核对目标根、配置输入、收据及失败传递"},
+        {"path": "setup/mcp-merge.py", "kind": "file", "trigger": "核对目标根、配置输入、收据及失败传递"},
+        {"path": "setup/install_receipt.py", "kind": "file", "trigger": "核对目标根、配置输入、收据及失败传递"}
+      ],
+      "acceptance": ["python -IB setup/test_optional_config.py -v（4 项）", "仅运行临时配置片段，检查冲突不写入、用户字段、备份和幂等。"],
+      "introduction": {"method": "first-change", "expected_commit": "7ddde2386a52a4260b576112ca417d81896f6ddb"},
+      "remove_when": "上游提供等价的预检、保留用户数据和收据保护"
+    },
+    {
+      "id": "OPTIONAL-CONFIG-TESTS",
+      "purpose": "#02 用虚构数据校验可选入口独立运行和被上级调用的行为。",
+      "owner": "fork 安装维护者",
+      "paths": ["setup/test_optional_config.py"],
+      "upstream_dependencies": [
+        {"path": "setup/install-ida.ps1", "kind": "file", "trigger": "复核可选配置片段与收据接口"},
+        {"path": "setup/mcp-merge.py", "kind": "file", "trigger": "复核可选配置片段与收据接口"},
+        {"path": "setup/install_receipt.py", "kind": "file", "trigger": "复核可选配置片段与收据接口"}
+      ],
+      "acceptance": ["python -IB setup/test_optional_config.py -v（4 项）", "双 PowerShell 验证目录优先级与失败返回值。"],
+      "introduction": {"method": "first-add", "expected_commit": "7ddde2386a52a4260b576112ca417d81896f6ddb"},
+      "remove_when": "上游有等价的配置隔离测试"
+    },
+    {
+      "id": "OFFLINE-INTEGRITY",
+      "purpose": "#16 在写入前校验离线 ZIP 的文件路径、标记及内容，只补缺项且保护已存在的文件。",
+      "owner": "fork 安装维护者",
+      "paths": ["setup/dependency_integrity.py"],
+      "upstream_dependencies": [
+        {"path": "setup/extract-deps.ps1", "kind": "file", "trigger": "核对归档要求、已有文件处理和错误传递"},
+        {"path": "setup/install.sh", "kind": "file", "trigger": "核对归档要求、已有文件处理和错误传递"},
+        {"path": "setup/kettu-bot/install-kettu-bot.ps1", "kind": "file", "trigger": "核对归档要求、已有文件处理和错误传递"}
+      ],
+      "acceptance": ["python -IB setup/test_dependency_integrity.py -v（24 项）", "以合成归档确认损坏、路径越界、标记缺失和本地冲突均停止，重试不会替换旧文件。"],
+      "introduction": {"method": "first-add", "expected_commit": "43a285ad1a99ec5df5f08af95d1f425cec063b53"},
+      "remove_when": "上游提供跨入口的逐文件校验和仅补缺失语义"
+    },
+    {
+      "id": "OFFLINE-PS-CHECK",
+      "purpose": "#06/#16 校验离线助手返回值和输出，拒绝把已有目录或失败结果当作成功。",
+      "owner": "fork 安装维护者",
+      "paths": ["setup/extract-deps.ps1"],
+      "upstream_dependencies": [
+        {"path": "setup/dependency_integrity.py", "kind": "file", "trigger": "核对校验输出与必要步骤退出码"},
+        {"path": "setup/install.ps1", "kind": "file", "trigger": "核对校验输出与必要步骤退出码"},
+        {"path": "setup/kettu-bot/install-kettu-bot.ps1", "kind": "file", "trigger": "核对校验输出与必要步骤退出码"}
+      ],
+      "acceptance": ["python -IB setup/test_dependency_integrity.py -v；python -IB setup/test_install_exit.py -v", "检查失败非零且总入口停止，无变化时跳过写入。"],
+      "introduction": {"method": "first-change", "expected_commit": "43a285ad1a99ec5df5f08af95d1f425cec063b53"},
+      "remove_when": "上游可逐项核验并传递失败"
+    },
+    {
+      "id": "OFFLINE-INTEGRITY-TESTS",
+      "purpose": "#16 用合成 ZIP 和替身命令检查离线依赖及构建失败的处理。",
+      "owner": "fork 安装维护者",
+      "paths": ["setup/test_dependency_integrity.py"],
+      "upstream_dependencies": [
+        {"path": "setup/dependency_integrity.py", "kind": "file", "trigger": "复核归档检查及测试夹具"},
+        {"path": "setup/extract-deps.ps1", "kind": "file", "trigger": "复核归档检查及测试夹具"},
+        {"path": "setup/kettu-bot/install-kettu-bot.ps1", "kind": "file", "trigger": "复核归档检查及测试夹具"},
+        {"path": "setup/test_kettu_python_preflight.py", "kind": "file", "trigger": "复核归档检查及测试夹具"}
+      ],
+      "acceptance": ["python -IB setup/test_dependency_integrity.py -v（24 项）", "复验空目录、半解压、冲突、异常路径、旧产物、失败重试与 SkipDeps。"],
+      "introduction": {"method": "first-add", "expected_commit": "43a285ad1a99ec5df5f08af95d1f425cec063b53"},
+      "remove_when": "上游具备等效的离线回归"
     }
   ]
 }
