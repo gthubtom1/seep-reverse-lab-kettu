@@ -1,72 +1,40 @@
-# SEEP Reverse Lab — Kettu Bot（上游最小路线）
+# SEEP Reverse Lab — Kettu Bot（轻量版）
 
-这个仓库是原作者项目 [angusdevgo/Seep-Reverse-Lab](https://github.com/angusdevgo/Seep-Reverse-Lab) 的公开 fork。
-**相对上游只新增本目录与仓库根的 `INSTALL-KETTU.md`，不改上游任何一条文件**；原作者更新后用
-`git fetch upstream && git merge upstream/main` 合并即可（预期无冲突）。
+## 先确认 Bot 和安装路线
 
-## 和原版安装的唯一区别
+核对目标 Bot 身份和智能体，再到安装时选定的 `-StateRoot` 下查 `<StateRoot>/state/install-summary.json`，`route` 应为 `kettu-bot-upstream-minimal`。默认根为 `%LOCALAPPDATA%\Seep\KettuBot\upstream-route`，缺少该环境变量时用 `%USERPROFILE%\.seep-kettu-upstream-route`。
 
-- **Pi Agent**：安装上游的 `Tool/prompts/SYSTEM.md` → `~/.pi/agent/seep-system.md`、`AGENTS.md`、`Tool/prompts/extensions/*.ts`；另外安装 Pi 命令守卫 cmd-guard（防卡死，SEEP 放宽预算）。**不修改** Pi 的 `mcp.json` / `settings.json`，也不把技能复制到 `~/.pi/agent/skills`。
-- **Kettu**：把上游 `Tool/skill`（含 `safe-skills` 展平）复制到 Kettu 共享技能目录 `%USERPROFILE%\.agents\skills`；生成 Kettu 官方 `add_mcp_server` 用的配置（`seep`、`seep-ida`、`seep-js-reverse`、`seep-playwright`），由 Kettu 会话里的 AI 用官方工具登记。
-- **`lab:` 手动启用**：和上游原版一致——在 Pi 或 Kettu Bot 聊天里以 `lab:` / `lab：`（或 `实验：` 等）开头启用 SEEP；普通对话不会加载 SEEP 纪律。
-- 安装时会在**已安装的副本** `~/.pi/agent/AGENTS.md` 末尾追加“命令超时约定”，在 `seep-system.md` 末尾追加本机仓库/技能路径说明；上游仓库源文件保持不变。
+按 `installed_at` 和 `state_root` 核实批次，用 `repo_root`、`agent_dir`、`shared_skills_dir` 定位仓库、Pi 和共享技能，用 `python`、`node` 核对运行环境。`mcp_add_file`、`shared_skills_manifest` 分别指向登记配置和技能清单（如有）。
 
-## 新电脑安装步骤（照着做）
+从 `5f66077` 起，摘要包含 `tool_inventory` 和 `pi_mcp`，当时即使服务为空也记录 Pi 路径。#05（`84f9ca4`）新增 `degraded` 和 `mcp_services`，缺字段时查对应文件和安装记录。
 
-1. **克隆仓库**（公开仓库，任意目录都可以，下面以 `D:\Project\seep-reverse-lab-kettu` 为例）：
+`v1/seep-workbench/current/bot/entry.json`、`resources.json` 和 `seep-kettu*` 属于旧私有部署，轻量版无需补装。若角色仍指向旧入口、摘要缺失或配置不符，保留现场，将版本、路线和脱敏后的差异反馈给维护者。不要复制旧备份或创建空文件来满足旧路径。
 
-   ```powershell
-   git clone https://github.com/gthubtom1/seep-reverse-lab-kettu.git D:\Project\seep-reverse-lab-kettu
-   ```
+## 新电脑安装与交接（#05）
 
-   或 `gh repo clone gthubtom1/seep-reverse-lab-kettu D:\Project\seep-reverse-lab-kettu`。
-
-2. **运行安装脚本**（在仓库根或任意目录都行，脚本会自己定位仓库）：
+1. **准备安装**。`-AgentDir` 和 `-SharedSkillsDir` 分别默认指向 `%USERPROFILE%\.pi\agent` 和 `%USERPROFILE%\.agents\skills`。先备份现有文件并检查 Pi 的 `mcp.json`，解析失败时脚本可能重建文件，丢失原配置。确认版本和参数后，在仓库根运行以下命令。
 
    ```powershell
-   powershell -ExecutionPolicy Bypass -File D:\Project\seep-reverse-lab-kettu\setup\kettu-bot\install-kettu-bot.ps1
+   powershell -NoProfile -ExecutionPolicy Bypass -File .\setup\kettu-bot\install-kettu-bot.ps1
    ```
 
-   可选参数：
-   - `-IdaRoot "D:\Tools\disasm\IDA Pro 9.3"`：指定 IDA 安装目录；不传则看环境变量 `SEEP_IDA_ROOT`；都没有就跳过 `seep-ida`。
-   - `-Python <python.exe>`：指定能 `import mcp` 的 Python 3.11+；默认自动探测。
-   - `-AgentDir` / `-SharedSkillsDir` / `-StateRoot`：自定义目录（一般不用传）。
-   - `-SkipDeps` / `-SkipSkills` / `-SkipIda`：跳过对应步骤（排障用）。
+2. **核对参数与安装结果**
 
-   脚本会做这些事：
-   - 探测 Python；缺少 `mcp` 时调用上游 `setup/install-python.ps1` 安装依赖；
-   - 解压离线依赖 `node_modules.zip` / `venv.zip`（按正确的父目录解压，避免上游旧脚本的嵌套目录问题），必要时构建 js-reverse-mcp（`npm run build`）；
-   - 备份并安装 Pi 提示词 + 扩展 + `cmd-guard` 到 `~/.pi/agent`；
-   - 备份并复制上游技能到 `%USERPROFILE%\.agents\skills`；
-   - 生成 `%LOCALAPPDATA%\Seep\KettuBot\upstream-route\state\kettu-mcp-add.json` 和 `kettu-next-steps.md`。
+   - `-Python` 指定解释器，省略时自动探测。写入前检查 Python 3.11+ 和隔离启动，指定的解释器未通过检查即停止。缺 `mcp` 时默认调用 `setup/install-python.ps1`，补装或复检失败即停止。`-SkipDeps` 跳过补装、离线包解压和 JS 构建，仍做预检和导入检查。此时若导入失败，`degraded=true`，跳过 `seep` 服务，其他服务独立判断。
+   - Node 服务需找到 Node 和对应入口，Playwright 还需 `node_modules`。`-IdaRoot` 优先于 `SEEP_IDA_ROOT`，目录中有 `ida.exe` 才调用 IDA 安装助手，取得配置后才纳入服务。`-SkipIda` 跳过该助手和服务。`-SkipDeps` 仍允许该助手调用 pip。
+   - 脚本在 `agent_dir` 写入 `AGENTS.md`、`seep-system.md`，移除旧 `SYSTEM.md`，在 `extensions/` 安装 `security-audit-interceptor.ts`、`load-system-prompt.ts` 和 `cmd-guard`。
+   - 默认将库存脚本复制到 `agent_dir/seep-inventory/tool_inventory.py` 并在已安装的 `AGENTS.md` 写入调用路径。`-SkipInventory` 跳过两项，`tool_inventory` 为 `null`。源脚本缺失时仅告警，摘要仍可能列出路径，需核实文件。
+   - `Tool/skill` 复制到 `shared_skills_dir`，排除 `update`，展平 `safe-skills`，先移走同名目录做备份。`-SkipSkills` 跳过复制和清单生成，`shared_skills_manifest` 为 `null`。
 
-3. **在 Kettu 里登记 MCP 服务**（由 Kettu 会话里的 AI 使用 Kettu 官方工具完成）：
+3. **核对 MCP 加载路径**。`mcp_services` 仅列出本次生成的服务，`degraded` 只反映 Python 的 `mcp` 导入情况。服务列表为空时，`state/kettu-mcp-add.json` 为 `{}`，`pi_mcp` 为 `null`，跳过 Pi 的 `mcp.json` 写入和 Kettu 登记。跳过的项目可能留有旧文件或旧条目。
 
-   - 先调用 `mcp__kettu__list_mcp_servers` 看现有服务；
-   - 读取上面生成的 `kettu-mcp-add.json`，里面每个键是服务名，值是可传给 `add_mcp_server` 的 config 字符串；
-   - 逐项调用 Kettu 官方工具：
+   - **Pi 原生配置**。有服务时脚本创建或合并 `agent_dir/mcp.json`，替换 `mcpServers` 中的同名项，`pi_mcp` 记录路径。
+   - **Kettu 分配**。安装器生成登记文件。先查已有服务，按需登记并分配给目标 Bot。用 `mcp_add_file` 所指文件的键作服务名、值作 `add_mcp_server` 的配置字符串。避免与 Pi 重复加载，勿盲目全局开关。
 
-     ```text
-     mcp__kettu__add_mcp_server({ name: "<服务名>", config: "<对应 config 字符串>" })
-     ```
+4. **在接单端验收**。确认 Bot 与角色匹配，重启智能体后用新会话检查所需技能的 `SKILL.md` 能否读取，逐项记录服务是否已登记、接单会话是否可见、无害自检是否通过。未测项标明未测。
 
-   - 再次 `list_mcp_servers` / `check_mcp_server`，确认状态为 connected（工具数以实际为准）。
-   - 服务名固定为：`seep`、`seep-ida`、`seep-js-reverse`、`seep-playwright`（某个服务未就绪时文件里会少一个键，跳过即可）。配置只含 command/args，不含任何密钥；不要写进 Pi 的 `mcp.json`。
+   加载拦截扩展的 Pi 新会话默认关闭实验模式。以 `lab:` 或 `lab：` 开头的消息可在当前会话开启该模式，`退出实验` 可关闭。其他智能体不会继承 Pi 会话状态。自定义 `-AgentDir` 时另核对提示词来源，拦截扩展优先查找 `~/.pi/agent/seep-system.md`。
 
-4. **Bot 入口**：本安装脚本只完成 Pi/Kettu 文件部署；按 Kettu 官方方式（`create_bot` 或 UI）创建一个 Pi agent 的 Bot，名称建议 `SEEP 逆向专家（原版）`、handle 建议 `seep-orig`，`roleMarkdown` 使用本仓库 `setup/kettu-bot/bot-role.md` 的全文。创建后在新 Bot 会话验收：
-   - 发一条以 `lab:` 开头的任务，确认 SEEP 纪律被注入并开始按流程工作；
-   - 发一条不带 `lab:` 的普通消息，确认不会自动进入 SEEP；
-   - 能看到/搜索到 `softseep` 等共享技能与 SEEP MCP 工具。
+5. **更新**。先核对工作树、目标提交、远端和分支跟踪关系，勿假定已配置 `upstream` 或跟踪分支。按维护者确认的版本同步，保留原摘要、清单和备份，核对参数后再重跑轻量安装脚本。对比新旧配置，复核两条加载路径和接单端结果。
 
-5. **以后跟随原作者更新**：
-
-   ```powershell
-   cd D:\Project\seep-reverse-lab-kettu
-   git fetch upstream
-   git merge upstream/main
-   powershell -ExecutionPolicy Bypass -File setup\kettu-bot\install-kettu-bot.ps1
-   ```
-
-   重跑安装脚本会刷新 Pi 提示词/扩展/共享技能并重新生成 MCP 配置；如果仓库路径没变，Kettu 里的 MCP 配置一般不用重新登记；变了就按新 `kettu-mcp-add.json` 更新对应服务。
-
-6. **卸载本路线**：先在 Kettu 移除新建的 Bot 与 `seep`、`seep-ida`、`seep-js-reverse`、`seep-playwright` MCP 服务；再删除本次安装的 Pi 文件（原文件已在 `~/.pi/agent/backup-kettu-bot-*` 备份）；按 `state\shared-skills-manifest.json` 的 `managed_directories` 删除共享技能目录；删除 `%LOCALAPPDATA%\Seep\KettuBot\upstream-route`。旧私有仓库 `D:\Project\SSSSSSSSSSSSEP` 与旧部署的清理另行处理。
+6. **恢复与卸载**。已有 Pi 项的备份见 `agent_dir/backup-kettu-bot-*`，共享技能如有备份，按 `state/shared-skills-manifest.json` 的 `backup_directory` 查找。#05 暂无可安全回滚的安装收据。先保存现状，逐项比对备份、归属和后续改动，无法确认时交维护者处理。勿凭 `managed_directories` 直接删除共享目录。勿整份覆盖用户配置或批量移除 Bot 和服务。
