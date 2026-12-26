@@ -19,6 +19,7 @@
         {"path": "Tool/prompts/extensions", "kind": "tree", "trigger": "扩展入口变化时复核部署说明"}
       ],
       "acceptance": [
+        "#18/#19 核对结果字段、宿主未测、更新默认只读与恢复条件。",
         "#03/#09/#16 核对配置归属、保留开关、外部模板和归档校验边界。",
         "#03/#04/#07/#12 检查两份说明的 Git blob 一致，复核目录优先级、收据路径、备份及恢复命令。",
         "#02b 5d0f29c：两份入口说明同步配置拒写、备份核验和 SkipDeps 语义，确认两个 Git blob 一致。",
@@ -117,7 +118,7 @@
       "owner": "fork 维护者",
       "paths": ["fork/README.md"],
       "upstream_dependencies": [],
-      "acceptance": ["python -B -m unittest discover -s fork/tests -v；核对文档命令与 CLI 参数。第六轮对照 36 个新增、21 个修改与 37 个 ID"],
+      "acceptance": ["python -B -m unittest discover -s fork/tests -v；核对文档命令与 CLI 参数。V10 本地候选对照 41 个新增、27 个修改与 43 个 ID"],
       "introduction": {"method": "first-add", "expected_commit": "eecd523c330dcac1da7d0732f6e9c50964319d4b"},
       "remove_when": "fork 退役或由验收过的等效维护文档替代"
     },
@@ -137,7 +138,7 @@
       "owner": "fork 维护者",
       "paths": ["fork/check.py"],
       "upstream_dependencies": [],
-      "acceptance": ["python -B -m unittest discover -s fork/tests -v（9 项）", "python -B fork/check.py --local HEAD --json。无上游目标时预期 inventory_only、退出 10，核对无重复、漏登和缺失路径"],
+      "acceptance": ["python -B -m unittest discover -s fork/tests -v（11 项）", "python -B fork/check.py --local HEAD --json。无上游目标时预期 inventory_only、退出 10，核对无重复、漏登和缺失路径"],
       "introduction": {"method": "first-add", "expected_commit": "eecd523c330dcac1da7d0732f6e9c50964319d4b"},
       "remove_when": "由同样只读且通过夹具验收的检查器替代"
     },
@@ -205,7 +206,7 @@
         {"path": "setup/dsh-merge.py", "kind": "file", "trigger": "复核可选回退失败的报告"},
         {"path": "setup/verify-dsh.py", "kind": "file", "trigger": "复核跳过 DSH 时的自检条件"}
       ],
-      "acceptance": ["#06/#09 在解压或安装依赖前预检；显式模板需用于预检与写入，跳过 Pi 不要求模板。", "#07d Bash 安装预检必须只读，锁住模拟配置后须撤回普通文件并停止后续步骤。", "python -B -m unittest discover -s setup -p test_update_dryrun_exit.py -v（26 项，含原 14 项）", "#06 历史：PowerShell 双根漏报，默认根 A 与 SEEP_AGENT_DIR 指向的 B 不同，替身只删 B 的虚构服务时仍退出 0，同根退出 1。", "#07a 复验：PowerShell 直调及根入口只删 B 的模拟服务均退出 1，B 的 models.json 丢失也退出 1。Bash 以 PI_CODING_AGENT_DIR 选择 B，服务丢失退出 1。", "#07b 验证脚本自身选根见 VERIFY-AGENT-DIR。"],
+      "acceptance": ["#06/#09 在解压或安装依赖前预检；显式模板需用于预检与写入，跳过 Pi 不要求模板。", "#19 无参数仅查本地，重装显式选择；不拉取、不改动本地历史。", "#07d Bash 安装预检必须只读，锁住模拟配置后须撤回普通文件并停止后续步骤。", "python -B -m unittest discover -s setup -p test_update_dryrun_exit.py -v（28 项，含本地来源与显式重装检查）", "#06 历史：PowerShell 双根漏报，默认根 A 与 SEEP_AGENT_DIR 指向的 B 不同，替身只删 B 的虚构服务时仍退出 0，同根退出 1。", "#07a 复验：PowerShell 直调及根入口只删 B 的模拟服务均退出 1，B 的 models.json 丢失也退出 1。Bash 以 PI_CODING_AGENT_DIR 选择 B，服务丢失退出 1。", "#07b 验证脚本自身选根见 VERIFY-AGENT-DIR。"],
       "introduction": {"method": "first-change", "expected_commit": "20c7db67fee60092c4252bb0fa4a303517a3b3b7"},
       "remove_when": "上游预览和退出码行为等价，两种 shell 的目录优先级、子脚本传参和双根保留检查均通过离线回归"
     },
@@ -223,7 +224,7 @@
         {"path": "setup/update.sh", "kind": "file", "trigger": "目录优先级、传参、调用顺序或退出码改变时复核替身和断言"},
         {"path": "setup/install.sh", "kind": "file", "trigger": "参数、调用顺序或退出码改变时复核替身和断言"}
       ],
-      "acceptance": ["#06/#09 在解压或安装依赖前预检；显式模板需用于预检与写入，跳过 Pi 不要求模板。", "#07d Bash 安装预检必须只读，锁住模拟配置后须撤回普通文件并停止后续步骤。", "python -B -m unittest discover -s setup -p test_update_dryrun_exit.py -v（26 项，临时根与替身）", "核对预览零写入、必选失败、SEEP_AGENT_DIR 优先于 PI_CODING_AGENT_DIR 再回落至默认根、相对路径、双根丢失及 PowerShell 调用者环境恢复。"],
+      "acceptance": ["#06/#09 在解压或安装依赖前预检；显式模板需用于预检与写入，跳过 Pi 不要求模板。", "#19 无参数仅查本地，重装显式选择；不拉取、不改动本地历史。", "#07d Bash 安装预检必须只读，锁住模拟配置后须撤回普通文件并停止后续步骤。", "python -B -m unittest discover -s setup -p test_update_dryrun_exit.py -v（28 项，临时根与替身）", "核对预览零写入、必选失败、SEEP_AGENT_DIR 优先于 PI_CODING_AGENT_DIR 再回落至默认根、相对路径、双根丢失及 PowerShell 调用者环境恢复。"],
       "introduction": {"method": "first-add", "expected_commit": "20c7db67fee60092c4252bb0fa4a303517a3b3b7"},
       "remove_when": "上游提供覆盖两种 shell 和根入口的等效离线回归，含双根漏报复现和环境恢复"
     },
@@ -392,7 +393,7 @@
         {"path": "Tool/prompts", "kind": "tree", "trigger": "核对提示文件与扩展复制来源"},
         {"path": "setup/install-pi.ps1", "kind": "file", "trigger": "核对备份布局及文件归属"}
       ],
-      "acceptance": ["#03 测试配置卸载、保留字段及备份恢复，预览不能改动原件。", "#03 收据卸载与新格式恢复不可退回旧逻辑；三端用真实助手跑安装、改名、卸载及恢复，快照应无漂移。", "python -IB setup/test_uninstall_agent_dir.py -v（Git Bash、Windows PowerShell 和 PowerShell 7 各 19 项）", "核对双根优先级、相对路径、空清单、预览零写入、备份恢复、深度清理范围、用户扩展与 MCP 其他字段保留。4bbde5a 覆盖带空格、圆括号和方括号目录的两份 JSON 预览、清理与恢复，以及对象形式的包记录。"],
+      "acceptance": ["#03 测试配置卸载、保留字段及备份恢复，预览不能改动原件。", "#03 缺收据时保留用户文件与配置，深度清理也不得按名称删除。", "#03 收据卸载与新格式恢复不可退回旧逻辑；三端用真实助手跑安装、改名、卸载及恢复，快照应无漂移。", "python -IB setup/test_uninstall_agent_dir.py -v（Git Bash、Windows PowerShell 和 PowerShell 7 各 20 项）", "核对双根优先级、相对路径、空清单、预览零写入、备份恢复、深度清理范围、用户扩展与 MCP 其他字段保留。4bbde5a 覆盖带空格、圆括号和方括号目录的两份 JSON 预览、清理与恢复，以及对象形式的包记录。"],
       "introduction": {"method": "first-change", "expected_commit": "0f912038749a5facc7a4a68334609e663d154516"},
       "remove_when": "上游统一双端选根、备份恢复和文件保护，且通过隔离回归"
     },
@@ -408,7 +409,7 @@
         {"path": "setup/uninstall.ps1", "kind": "file", "trigger": "核对预览、备份与恢复的测试夹具"},
         {"path": "setup/uninstall.sh", "kind": "file", "trigger": "核对预览、备份与恢复的测试夹具"}
       ],
-      "acceptance": ["#03 测试配置卸载、保留字段及备份恢复，预览不能改动原件。", "#03 收据卸载与新格式恢复不可退回旧逻辑；三端用真实助手跑安装、改名、卸载及恢复，快照应无漂移。", "python -IB setup/test_uninstall_agent_dir.py -v（Git Bash、Windows PowerShell 和 PowerShell 7 各 19 项）", "核对双根优先级、相对路径、空清单、预览零写入、备份恢复、深度清理范围、用户扩展与 MCP 其他字段保留。4bbde5a 覆盖带空格、圆括号和方括号目录的两份 JSON 预览、清理与恢复，以及对象形式的包记录。"],
+      "acceptance": ["#03 测试配置卸载、保留字段及备份恢复，预览不能改动原件。", "#03 缺收据时保留用户文件与配置，深度清理也不得按名称删除。", "#03 收据卸载与新格式恢复不可退回旧逻辑；三端用真实助手跑安装、改名、卸载及恢复，快照应无漂移。", "python -IB setup/test_uninstall_agent_dir.py -v（Git Bash、Windows PowerShell 和 PowerShell 7 各 20 项）", "核对双根优先级、相对路径、空清单、预览零写入、备份恢复、深度清理范围、用户扩展与 MCP 其他字段保留。4bbde5a 覆盖带空格、圆括号和方括号目录的两份 JSON 预览、清理与恢复，以及对象形式的包记录。"],
       "introduction": {"method": "first-add", "expected_commit": "0f912038749a5facc7a4a68334609e663d154516"},
       "remove_when": "上游提供覆盖两套目录和用户文件保护的三种解释器回归"
     },
@@ -528,7 +529,7 @@
         {"path": "setup/install.sh", "kind": "file", "trigger": "核对归档要求、已有文件处理和错误传递"},
         {"path": "setup/kettu-bot/install-kettu-bot.ps1", "kind": "file", "trigger": "核对归档要求、已有文件处理和错误传递"}
       ],
-      "acceptance": ["python -IB setup/test_dependency_integrity.py -v（24 项）", "以合成归档确认损坏、路径越界、标记缺失和本地冲突均停止，重试不会替换旧文件。"],
+      "acceptance": ["python -IB setup/test_dependency_integrity.py -v（26 项）", "以合成归档确认损坏、路径越界、标记缺失和本地冲突均停止，重试不会替换旧文件。"],
       "introduction": {"method": "first-add", "expected_commit": "43a285ad1a99ec5df5f08af95d1f425cec063b53"},
       "remove_when": "上游提供跨入口的逐文件校验和仅补缺失语义"
     },
@@ -557,9 +558,176 @@
         {"path": "setup/kettu-bot/install-kettu-bot.ps1", "kind": "file", "trigger": "复核归档检查及测试夹具"},
         {"path": "setup/test_kettu_python_preflight.py", "kind": "file", "trigger": "复核归档检查及测试夹具"}
       ],
-      "acceptance": ["python -IB setup/test_dependency_integrity.py -v（24 项）", "复验空目录、半解压、冲突、异常路径、旧产物、失败重试与 SkipDeps。"],
+      "acceptance": ["python -IB setup/test_dependency_integrity.py -v（26 项）", "检查清单结构、版本和锁文件要求；复验空目录、半解压、冲突、异常路径、旧产物、失败重试与 SkipDeps。"],
       "introduction": {"method": "first-add", "expected_commit": "43a285ad1a99ec5df5f08af95d1f425cec063b53"},
       "remove_when": "上游具备等效的离线回归"
+    },
+    {
+      "id": "MIRROR-CI-SCOPE",
+      "purpose": "#22 规则逐项决定是否参与自动同步，提交前复查最终暂存范围。",
+      "owner": "fork 维护者",
+      "paths": [
+        ".github/workflows/upstream-sync.yml",
+        "setup/upstream-rules.json"
+      ],
+      "upstream_dependencies": [
+        {
+          "path": "setup/check_upstream_scope.py",
+          "kind": "file",
+          "trigger": "核对清单、路径与最终索引"
+        },
+        {
+          "path": "setup/sync-upstream.py",
+          "kind": "file",
+          "trigger": "核对状态及提交证据"
+        }
+      ],
+      "acceptance": [
+        "python -IB setup/test_upstream_scope.py -v",
+        "仅显式选择的目标可参与；不得全仓暂存或强制推送。"
+      ],
+      "introduction": {
+        "method": "first-change",
+        "expected_commit": "3277ed0a488a9becb3a5421a44eee79f4b20ef51"
+      },
+      "remove_when": "上游有等效的双重范围检查和显式选择"
+    },
+    {
+      "id": "MIRROR-SCOPE-TESTS",
+      "purpose": "#22 检查临时工作树和暂存区的改名双端、链接、越界与状态证据。",
+      "owner": "fork 维护者",
+      "paths": [
+        "setup/check_upstream_scope.py",
+        "setup/test_upstream_scope.py"
+      ],
+      "upstream_dependencies": [
+        {
+          "path": "setup/upstream-rules.json",
+          "kind": "file",
+          "trigger": "复核边界与自动化参与标记"
+        },
+        {
+          "path": ".github/workflows/upstream-sync.yml",
+          "kind": "file",
+          "trigger": "核对工作流调用时机"
+        }
+      ],
+      "acceptance": [
+        "python -IB setup/test_upstream_scope.py -v",
+        "临时仓库覆盖非 ASCII、空格、迟到修改及无效回执。"
+      ],
+      "introduction": {
+        "method": "first-add",
+        "expected_commit": "3277ed0a488a9becb3a5421a44eee79f4b20ef51"
+      },
+      "remove_when": "上游等效覆盖改名、文件边界及最终暂存复核"
+    },
+    {
+      "id": "MIRROR-SOURCE-RECEIPT",
+      "purpose": "#23 区分未知和可更新，核验来源和文件证据；失败时不推进该项。",
+      "owner": "fork 维护者",
+      "paths": [
+        "setup/sync-upstream.py",
+        "setup/test_sync_upstream.py"
+      ],
+      "upstream_dependencies": [
+        {
+          "path": "setup/upstream-rules.json",
+          "kind": "file",
+          "trigger": "核对规则摘要和受管范围"
+        }
+      ],
+      "acceptance": [
+        "python -IB setup/test_sync_upstream.py -v",
+        "python -IB setup/test_upstream_scope.py -v",
+        "替身验证旧收据、内容变更、退役文件留存、来源不一致和写入失败。"
+      ],
+      "introduction": {
+        "method": "first-change",
+        "expected_commit": "7b79c00cc117f7ba0ac06bb9824df5dccdb2af3f"
+      },
+      "remove_when": "上游等效保留本地修改并可按来源独立复核"
+    },
+    {
+      "id": "MIRROR-MANUAL-SCOPE",
+      "purpose": "#22 手动入口不执行全仓格式化；验证失败非零退出。",
+      "owner": "fork 维护者",
+      "paths": [
+        "setup/sync-upstream.ps1",
+        "setup/sync-upstream.sh"
+      ],
+      "upstream_dependencies": [
+        {
+          "path": "setup/sync-upstream.py",
+          "kind": "file",
+          "trigger": "核对退出码语义"
+        },
+        {
+          "path": "setup/verify.ps1",
+          "kind": "file",
+          "trigger": "检查验证返回值"
+        },
+        {
+          "path": "setup/verify.sh",
+          "kind": "file",
+          "trigger": "检查验证返回值"
+        }
+      ],
+      "acceptance": [
+        "python -IB setup/test_upstream_scope.py -v WrapperTests",
+        "临时替身退出 17，保留无关文件原始字节。"
+      ],
+      "introduction": {
+        "method": "first-change",
+        "expected_commit": "3b87e42d01448f2ce6d9757c0a80554be7bfcc4e"
+      },
+      "remove_when": "上游入口已限制写入并传递校验失败"
+    },
+    {
+      "id": "FORK-OFFLINE-ACCEPT",
+      "purpose": "#13/#20 源码与离线回归分列，单列未测的部署和宿主。",
+      "owner": "fork 维护者",
+      "paths": [
+        "fork/accept.py",
+        "fork/tests/test_accept.py"
+      ],
+      "upstream_dependencies": [
+        {
+          "path": "fork/check.py",
+          "kind": "file",
+          "trigger": "检查离线检查入口和本地清点职责"
+        },
+        {
+          "path": "INSTALL-KETTU.md",
+          "kind": "file",
+          "trigger": "核对两份入口说明的一致性"
+        }
+      ],
+      "acceptance": [
+        "python -IB -m unittest discover -s fork/tests",
+        "python -IB fork/accept.py；逐组检查返回值、跳过和超时，不以离线通过替代正式交付。"
+      ],
+      "introduction": {
+        "method": "first-add",
+        "expected_commit": "be8067efd9388c189f0d32158a34a532a54b1c4f"
+      },
+      "remove_when": "有等效的离线范围选取和独立验收记录"
+    },
+    {
+      "id": "FORK-V10-HANDOFF",
+      "purpose": "#24 记录本次本地候选的提交、验收结果、未测原因和回退办法。",
+      "owner": "fork 维护者",
+      "paths": [
+        "fork/history/V10-local.md"
+      ],
+      "upstream_dependencies": [],
+      "acceptance": [
+        "核对固定提交和本地清单；无 U、R 时不得推进基线。"
+      ],
+      "introduction": {
+        "method": "first-add"
+      },
+      "remove_when": "项目档案已迁移并核对完整性"
     }
   ]
 }
