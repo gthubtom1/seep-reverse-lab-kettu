@@ -21,9 +21,11 @@
 # ==============================================================================
 
 set -u
+set -o pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+TOOL_DIR="$ROOT/Tool"
 AGENT_DIR="${SEEP_AGENT_DIR:-$HOME/.pi/agent}"
 VERSION_FILE="$ROOT/VERSION"
 CHANGELOG_FILE="$ROOT/CHANGELOG.md"
@@ -35,6 +37,8 @@ CYAN="\033[1;36m"; WHITE="\033[1;37m"; GRAY="\033[0;37m"; RESET="\033[0m"
 DRY_RUN=0; NO_PULL=0; SKIP_VERIFY=0; STASHED=0; CHECK_ONLY=0
 WITH_TOOLS=0; SKIP_CAPABILITIES=0; CAP_ONLY=0
 WARNINGS=()
+FAILURES=()
+EXIT_CODE=0
 
 for arg in "$@"; do
     case "$arg" in
@@ -63,6 +67,12 @@ warn()  { echo -e "    ${YELLOW}[!!]${RESET} $1"; WARNINGS+=("$1"); }
 info()  { echo -e "    ${GRAY}[..]${RESET} $1"; }
 fail()  { echo -e "    ${RED}[FAIL]${RESET} $1"; }
 
+record_failure() {
+    local code="$2"
+    FAILURES+=("$1 (exit $code)")
+    [ "$EXIT_CODE" -ne 0 ] || EXIT_CODE="$code"
+}
+
 get_version() {
     if [ -f "$VERSION_FILE" ]; then
         tr -d '[:space:]' < "$VERSION_FILE"
@@ -77,14 +87,11 @@ mcp_keys() {
     local py=""
     command -v python3 >/dev/null 2>&1 && py="python3"
     [ -z "$py" ] && command -v python >/dev/null 2>&1 && py="python"
-    [ -z "$py" ] && return 0
-    "$py" - "$MCP_JSON" <<'PY' 2>/dev/null || true
+    [ -z "$py" ] && return 1
+    "$py" - "$MCP_JSON" <<'PY' 2>/dev/null
 import json, sys, io
 raw = io.open(sys.argv[1], encoding="utf-8-sig").read()
-try:
-    d = json.loads(raw)
-except Exception:
-    sys.exit(0)
+d = json.loads(raw)
 keys = list((d.get("mcpServers") or {}).keys())
 print("\n".join(keys))
 PY
@@ -107,6 +114,27 @@ echo -e "${CYAN}          Seep Reverse Lab — 已有用户一键更新 (Updater
 echo -e "${CYAN}================================================================================${RESET}"
 echo -e "  工作台根目录: $ROOT"
 
+if [ "$DRY_RUN" = 1 ]; then
+    info "[DRY RUN] 仅显示计划，未联网或修改文件。"
+    if [ "$CHECK_ONLY" = 1 ]; then
+        info "检查远程版本"
+    elif [ "$CAP_ONLY" = 1 ]; then
+        info "补齐外部能力包（install-capabilities.sh --only all）"
+    else
+        info "$([ "$NO_PULL" = 1 ] && echo '跳过 git pull（--no-pull）' || echo '探测代理并拉取代码')"
+        info "打印 CHANGELOG，调用 setup/install.sh 增量同步，校验用户数据"
+        if [ "$SKIP_CAPABILITIES" = 1 ]; then
+            info "跳过能力包（--skip-capabilities）"
+        elif [ "$WITH_TOOLS" = 1 ]; then
+            info "补齐能力包（--with-tools）"
+        else
+            info "默认可选组件"
+        fi
+        info "$([ "$SKIP_VERIFY" = 1 ] && echo '跳过自检（--skip-verify）' || echo '运行 setup/verify.sh')"
+    fi
+    exit 0
+fi
+
 OLD_VERSION="$(get_version)"
 
 if [ $CHECK_ONLY -eq 1 ]; then
@@ -115,10 +143,12 @@ if [ $CHECK_ONLY -eq 1 ]; then
     GIT_PROXY=()
     [ -n "$PROXY_PORT" ] && GIT_PROXY=("-c" "http.proxy=http://127.0.0.1:$PROXY_PORT" "-c" "https.proxy=http://127.0.0.1:$PROXY_PORT")
 
-    if [ -d "$ROOT/.git" ]; then
-        REMOTE_LINE="$(git -C "$ROOT" "${GIT_PROXY[@]}" ls-remote origin refs/heads/main 2>/dev/null || true)"
-        LOCAL_SHA="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || true)"
-        if [ -n "$REMOTE_LINE" ] && [ -n "$LOCAL_SHA" ]; then
+    if [ -e "$ROOT/.git" ]; then
+        REMOTE_LINE="$(git -C "$ROOT" "${GIT_PROXY[@]}" ls-remote origin refs/heads/main 2>/dev/null)"
+        REMOTE_RC=$?
+        LOCAL_SHA="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null)"
+        LOCAL_RC=$?
+        if [ "$REMOTE_RC" -eq 0 ] && [ "$LOCAL_RC" -eq 0 ] && [ -n "$REMOTE_LINE" ] && [ -n "$LOCAL_SHA" ]; then
             REMOTE_SHA="$(echo "$REMOTE_LINE" | awk '{print $1}')"
             if [ "$REMOTE_SHA" = "$LOCAL_SHA" ]; then
                 echo -e "  ${GREEN}[OK]${RESET} 当前工作台已是最新版本 (v$OLD_VERSION, commit ${LOCAL_SHA:0:7})"
@@ -134,7 +164,12 @@ if [ $CHECK_ONLY -eq 1 ]; then
     # 通过 curl 探测 VERSION
     CURL_PROXY=()
     [ -n "$PROXY_PORT" ] && CURL_PROXY=("-x" "http://127.0.0.1:$PROXY_PORT")
-    R_VER="$(curl -sSL "${CURL_PROXY[@]}" --max-time 5 https://raw.githubusercontent.com/angusdevgo/Seep-Reverse-Lab/main/VERSION 2>/dev/null | tr -d '[:space:]' || true)"
+    R_VER="$(curl -fsSL "${CURL_PROXY[@]}" --max-time 5 https://raw.githubusercontent.com/angusdevgo/Seep-Reverse-Lab/main/VERSION 2>/dev/null | tr -d '[:space:]')"
+    CHECK_RC=$?
+    if [ "$CHECK_RC" -ne 0 ] || [ -z "$R_VER" ]; then
+        fail "无法检查远程版本"
+        exit 1
+    fi
     if [ -n "$R_VER" ] && [ "$R_VER" != "$OLD_VERSION" ]; then
         echo -e "  ${YELLOW}[UPDATE]${RESET} 检测到新版本 v$R_VER 发布！(当前本地版本: v$OLD_VERSION)"
         echo -e "  提示: 执行 ./setup/update.sh 即可一键更新。"
@@ -144,11 +179,11 @@ if [ $CHECK_ONLY -eq 1 ]; then
         exit 0
     fi
 fi
-IS_GIT=0; [ -d "$ROOT/.git" ] && IS_GIT=1
+IS_GIT=0; [ -e "$ROOT/.git" ] && IS_GIT=1
 
 echo -e "  当前版本    : v$OLD_VERSION"
 echo -e "  Git 仓库    : $([ "$IS_GIT" = 1 ] && echo '是（支持 git pull）' || echo '否（压缩包部署）')"
-echo -e "  运行模式    : $([ "$DRY_RUN" = 1 ] && echo 'DRY RUN（不修改任何文件）' || $([ "$CAP_ONLY" = 1 ] && echo '仅补外部能力包（不动代码）' || echo '正常更新'))"
+echo -e "  运行模式    : $([ "$CAP_ONLY" = 1 ] && echo '仅补外部能力包（不动代码）' || echo '正常更新')"
 
 # --check-capabilities 短路：不动代码、不重装配置，只补能力包
 # 适合「网络拉不动代码但缺 ffmpeg/frida」的场景
@@ -157,27 +192,17 @@ if [ "$CAP_ONLY" = 1 ]; then
         fail "缺少 setup/install-capabilities.sh"; exit 1
     fi
     step "补齐外部能力包"
-    bash "$SCRIPT_DIR/install-capabilities.sh" --only all || true
+    bash "$SCRIPT_DIR/install-capabilities.sh" --only all
+    CAP_RC=$?
+    [ "$CAP_RC" -eq 0 ] || exit "$CAP_RC"
     echo ""
     echo -e "  完成。若本次新装了 ffmpeg / frida，请完全重启 Agent 会话让 PATH 生效。"
     exit 0
 fi
 
-BEFORE_KEYS="$(mcp_keys)"
+BEFORE_KEYS="$(mcp_keys)" || { fail "无法读取更新前的 mcp.json"; exit 1; }
 info "更新前 mcp.json 中的 MCP 服务: $(if [ -n "$BEFORE_KEYS" ]; then echo "$BEFORE_KEYS" | tr '\n' ' '; else echo '（无）'; fi)"
 info "受保护的用户自有数据: models.json, auth.json, lab-mode.flag"
-
-if [ "$DRY_RUN" = 1 ]; then
-    echo -e "\n  ${YELLOW}[DRY RUN] 将要执行的步骤：${RESET}"
-    echo -e "    1. $([ "$NO_PULL" = 1 ] && echo '跳过 git pull（--no-pull）' || echo '自动探测代理并 git pull 拉取最新代码')"
-    echo -e "    2. 打印 CHANGELOG 版本变更说明"
-    echo -e "    3. 调用 setup/install.sh 做幂等增量同步（自动备份 + 安全合并 mcp.json）"
-    echo -e "       外部能力包: $([ "$WITH_TOOLS" = 1 ] && echo '补齐（--with-tools）' || echo '默认只装 ffmpeg')"
-    echo -e "    4. 校验用户自有数据未被覆盖"
-    echo -e "    5. 跑 setup/verify.sh 官方基准自检"
-    echo -e "\n  未修改任何文件。去掉 --dry-run 即执行真实更新。\n"
-    exit 0
-fi
 
 # ------------------------------------------------------------------ 1. 拉取
 step "1/6  拉取最新代码"
@@ -188,17 +213,18 @@ elif [ "$IS_GIT" != 1 ]; then
     if command -v git >/dev/null 2>&1; then
         info "检测到本机已安装 Git，正在将当前目录自动关联并初始化至远程仓库..."
         cd "$ROOT" || exit 1
-        git init >/dev/null 2>&1 || true
-        git remote add origin https://github.com/angusdevgo/Seep-Reverse-Lab.git >/dev/null 2>&1 || true
-        git remote set-url origin https://github.com/angusdevgo/Seep-Reverse-Lab.git >/dev/null 2>&1 || true
+        git init >/dev/null 2>&1 || exit $?
+        git remote add origin https://github.com/angusdevgo/Seep-Reverse-Lab.git >/dev/null 2>&1 || exit $?
+        git remote set-url origin https://github.com/angusdevgo/Seep-Reverse-Lab.git >/dev/null 2>&1 || exit $?
         info "正在从远程仓库高速拉取最新代码..."
-        git fetch origin main >/dev/null 2>&1 || true
-        git reset --mixed origin/main >/dev/null 2>&1 || true
+        git fetch origin main >/dev/null 2>&1 || exit $?
+        git reset --mixed origin/main >/dev/null 2>&1 || exit $?
         ok "已成功将当前工作台关联并更新至最新版本！"
         IS_GIT=1
     else
         warn "当前目录不是 Git 仓库且未检测到 Git 命令，无法自动拉取。"
         info "若需更新，可从 GitHub 仓库下载最新压缩包覆盖后重跑本脚本。"
+        exit 1
     fi
 else
     PROXY_PORT="$(detect_proxy)"
@@ -211,9 +237,11 @@ else
     fi
 
     cd "$ROOT" || exit 1
-    if [ -n "$(git status --porcelain 2>/dev/null)" ]; then
+    DIRTY="$(git status --porcelain 2>/dev/null)" || exit $?
+    if [ -n "$DIRTY" ]; then
         warn "工作区存在本地改动，将先 stash 再拉取"
-        git stash push -u -m "seep-update-autostash-$(date +%Y%m%d-%H%M%S)" >/dev/null 2>&1 && STASHED=1
+        git stash push -u -m "seep-update-autostash-$(date +%Y%m%d-%H%M%S)" >/dev/null 2>&1 || exit $?
+        STASHED=1
     fi
 
     if git "${PROXY_ARGS[@]}" pull --rebase origin main 2>&1 | sed 's/^/    /'; then
@@ -249,25 +277,27 @@ step "3/6  执行幂等增量同步（自动备份 + 保护自定义配置）"
 INSTALL_ARGS=()
 [ "$WITH_TOOLS" = 1 ] && INSTALL_ARGS+=("--with-tools")
 [ "$SKIP_CAPABILITIES" = 1 ] && INSTALL_ARGS+=("--skip-capabilities")
-if bash "$SCRIPT_DIR/install.sh" "${INSTALL_ARGS[@]:-}"; then
+if bash "$SCRIPT_DIR/install.sh" "${INSTALL_ARGS[@]}"; then
     ok "增量同步完成"
 else
+    record_failure "install.sh" "$?"
     warn "install.sh 返回非零，部分步骤可能未完成，请查看上方输出"
 fi
 
 # ------------------------------------------------------------------ 4. 校验
 step "4/6  用户自有数据零丢失校验"
 
-AFTER_KEYS="$(mcp_keys)"
+AFTER_KEYS="$(mcp_keys)" || { fail "无法读取更新后的 mcp.json"; exit 1; }
 LOST=""
 if [ -n "$BEFORE_KEYS" ]; then
     while IFS= read -r k; do
         [ -z "$k" ] && continue
-        echo "$AFTER_KEYS" | grep -qx "$k" || LOST="$LOST $k"
+        echo "$AFTER_KEYS" | grep -Fqx -- "$k" || LOST="$LOST $k"
     done <<< "$BEFORE_KEYS"
 fi
 
 if [ -n "$LOST" ]; then
+    record_failure "mcp-preservation" 1
     fail "检测到自定义 MCP 服务丢失:$LOST"
     info "请从备份目录恢复：$AGENT_DIR/backup-*/mcp.json"
 else
@@ -286,6 +316,7 @@ if [ "$SKIP_VERIFY" = 0 ]; then
     if bash "$SCRIPT_DIR/verify.sh"; then
         ok "自检全部通过"
     else
+        record_failure "verify.sh" "$?"
         warn "自检存在未通过项，请查看上方红色标记"
     fi
 else
@@ -296,7 +327,11 @@ fi
 step "6/6  更新完成报告"
 
 echo -e "\n${WHITE}================================================================================${RESET}"
-echo -e "  ${GREEN}Seep Lab更新完成:  v$OLD_VERSION  ->  v$NEW_VERSION${RESET}"
+if [ "$EXIT_CODE" -eq 0 ]; then
+    echo -e "  ${GREEN}Seep Lab更新完成:  v$OLD_VERSION  ->  v$NEW_VERSION${RESET}"
+else
+    fail "更新未完全成功: ${FAILURES[*]}"
+fi
 echo -e "${WHITE}================================================================================${RESET}"
 
 # 动态统计，避免版本迭代后报告里的数字过时
@@ -310,8 +345,8 @@ echo -e "  ${WHITE}本次同步:${RESET}"
 echo -e "    · 逆向技能 ${SKILL_TOTAL} 个（Tool/skill 下 ${SKILL_DIRS} 个目录）"
 echo -e "    · MCP 工具定义 ${TOOL_TOTAL} 个"
 echo -e "    · 提示词 (seep-system.md / AGENTS.md) 与安全扩展"
-echo -e "    · mcp.json 已安全合并（自定义 MCP 条目完整保留，已自动备份）"
-echo -e "    · 内置工具箱与知识库已校验"
+echo -e "    · mcp.json 合并与保留状态见上方步骤结果"
+echo -e "    · 内置工具箱与知识库自检状态见上方步骤结果"
 
 # 外部能力看板
 echo -e ""
@@ -357,4 +392,4 @@ if [ "${#WARNINGS[@]}" -gt 0 ]; then
     echo
 fi
 
-exit 0
+exit "$EXIT_CODE"

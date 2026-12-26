@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env bash
+#!/usr/bin/env bash
 # ==============================================================================
 # Seep Reverse Lab — Linux / macOS 一键部署（Installer）
 # ==============================================================================
@@ -26,6 +26,7 @@
 # ==============================================================================
 
 set -u
+set -o pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -49,7 +50,11 @@ while [ $# -gt 0 ]; do
         --skip-dsh)          SKIP_DSH=1; shift ;;
         # DSH 的 skill 图层：默认开启（与 pi 对齐）；--no-dsh-skills 关掉以省上下文
         --no-dsh-skills)     DSH_SKILLS=none; shift ;;
-        --dsh-skills)        DSH_SKILLS="$2"; shift 2 ;;
+        --dsh-skills)
+            if [ $# -lt 2 ] || { [ "$2" != all ] && [ "$2" != none ]; }; then
+                echo "--dsh-skills requires all or none" >&2; exit 2
+            fi
+            DSH_SKILLS="$2"; shift 2 ;;
         -h|--help)           sed -n '2,32p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "未知参数: $1" >&2; exit 2 ;;
     esac
@@ -62,6 +67,12 @@ info() { echo -e "    ${GRAY}[..]${RESET} $1"; }
 err()  { echo -e "    ${RED}[FAIL]${RESET} $1"; }
 
 FAILED=()
+OPTIONAL=()
+SKIPPED=()
+[ "$SKIP_PYTHON" = 0 ] || SKIPPED+=("python")
+[ "$SKIP_PI" = 0 ] || SKIPPED+=("pi")
+[ "$SKIP_CAPABILITIES" = 0 ] || SKIPPED+=("capabilities")
+[ "$SKIP_DSH" = 0 ] || SKIPPED+=("dsh")
 
 echo -e "${CYAN}================================================================================${RESET}"
 echo -e "${CYAN}          Seep Reverse Lab — Linux/macOS 部署管线 (Installer)${RESET}"
@@ -110,6 +121,7 @@ if command -v node >/dev/null 2>&1; then
     ok "Node.js: $(node --version 2>/dev/null)"
 else
     warn "未找到 Node.js（可选，用于 JS 逆向与 Playwright 自动化）"
+    OPTIONAL+=("node-missing")
 fi
 
 if [ -d "$TOOL_DIR/mcp" ] && [ -d "$TOOL_DIR/skill" ]; then
@@ -130,6 +142,7 @@ for mod in js-reverse-mcp playwright-mcp; do
             ok "$mod 依赖解压就绪"
         else
             warn "$mod 解压失败（缺 unzip 或压缩包损坏）"
+            OPTIONAL+=("$mod-extract")
         fi
     else
         ok "$mod 依赖目录已存在"
@@ -180,7 +193,7 @@ fi
 # ---------------------------------------------------------------- 5. 技能与提示词
 if [ "$SKIP_PI" = 0 ]; then
     step "5/7  同步技能 / 提示词 / 扩展"
-    mkdir -p "$AGENT_DIR/skills" "$AGENT_DIR/extensions"
+    mkdir -p "$AGENT_DIR/skills" "$AGENT_DIR/extensions" || FAILED+=("pi-directories")
 
     for s in "$TOOL_DIR/skill/"*; do
         [ -d "$s" ] || continue
@@ -190,29 +203,45 @@ if [ "$SKIP_PI" = 0 ]; then
             for sub in "$s/"*; do
                 [ -d "$sub" ] || continue
                 dst="$AGENT_DIR/skills/$(basename "$sub")"
-                rm -rf "$dst"            # 先删后拷：上游删除的文件不会残留
-                cp -r "$sub" "$dst" && ok "skill: $(basename "$sub")"
+                if rm -rf "$dst" && cp -r "$sub" "$dst"; then
+                    ok "skill: $(basename "$sub")"
+                else
+                    FAILED+=("skill:$(basename "$sub")")
+                fi
             done
         else
             dst="$AGENT_DIR/skills/$sname"
-            rm -rf "$dst"
-            cp -r "$s" "$dst" && ok "skill: $sname"
+            if rm -rf "$dst" && cp -r "$s" "$dst"; then
+                ok "skill: $sname"
+            else
+                FAILED+=("skill:$sname")
+            fi
         fi
     done
 
     if [ -f "$TOOL_DIR/prompts/SYSTEM.md" ]; then
-        cp "$TOOL_DIR/prompts/SYSTEM.md" "$AGENT_DIR/seep-system.md"
-        rm -f "$AGENT_DIR/SYSTEM.md" 2>/dev/null || true
-        ok "prompt: seep-system.md（会话按需加载）"
+        if cp "$TOOL_DIR/prompts/SYSTEM.md" "$AGENT_DIR/seep-system.md"; then
+            rm -f "$AGENT_DIR/SYSTEM.md" 2>/dev/null || true
+            ok "prompt: seep-system.md（会话按需加载）"
+        else
+            FAILED+=("prompt:seep-system.md")
+        fi
     fi
     if [ -f "$TOOL_DIR/prompts/AGENTS.md" ]; then
-        cp "$TOOL_DIR/prompts/AGENTS.md" "$AGENT_DIR/AGENTS.md"
-        ok "prompt: AGENTS.md"
+        if cp "$TOOL_DIR/prompts/AGENTS.md" "$AGENT_DIR/AGENTS.md"; then
+            ok "prompt: AGENTS.md"
+        else
+            FAILED+=("prompt:AGENTS.md")
+        fi
     fi
     if [ -d "$TOOL_DIR/prompts/extensions" ]; then
         for f in "$TOOL_DIR/prompts/extensions/"*.ts; do
             [ -f "$f" ] || continue
-            cp "$f" "$AGENT_DIR/extensions/" && ok "extension: $(basename "$f")"
+            if cp "$f" "$AGENT_DIR/extensions/"; then
+                ok "extension: $(basename "$f")"
+            else
+                FAILED+=("extension:$(basename "$f")")
+            fi
         done
     fi
 else
@@ -230,7 +259,8 @@ if [ -f "$gen_py" ]; then
         FAILED+=("generate-configs")
     fi
 else
-    warn "缺少 setup/generate-configs.py，跳过"
+    err "缺少 setup/generate-configs.py"
+    FAILED+=("generate-configs-missing")
 fi
 
 # ---------------------------------------------------------------- 6b. DSH
@@ -248,6 +278,7 @@ if [ "$SKIP_DSH" = 0 ]; then
                 PLUGIN_OK=1
             else
                 warn "插件安装失败，回退到旧路线"
+                OPTIONAL+=("dsh-plugin-fallback")
             fi
         fi
 
@@ -259,13 +290,16 @@ if [ "$SKIP_DSH" = 0 ]; then
                     ok "DSH cordis.patch.yml 已挂载（自定义配置保留）"
                 else
                     warn "DSH 挂载失败（不影响其他 Agent）"
+                    OPTIONAL+=("dsh-merge")
                 fi
             else
                 warn "缺少 setup/dsh-merge.py，跳过 DSH 挂载"
+                OPTIONAL+=("dsh-merge-missing")
             fi
         fi
     else
         info "未检测到 DSH（$DSH_HOME_DIR），跳过"
+        SKIPPED+=("dsh-not-installed")
     fi
 else
     step "6b/7  挂载 DeepSeek Harness MCP 补丁（已跳过 --skip-dsh）"
@@ -278,14 +312,15 @@ if [ "$SKIP_CAPABILITIES" = 0 ]; then
     if [ -f "$cap_sh" ]; then
         # 默认只装零成本件；要下载/装包的必须显式 --with-tools
         if [ "$WITH_TOOLS" = 1 ]; then
-            bash "$cap_sh" --only all 2>&1 | sed 's/^/    /'
+            bash "$cap_sh" --only all 2>&1 | sed 's/^/    /' || OPTIONAL+=("capabilities")
         else
-            bash "$cap_sh" --only web 2>&1 | sed 's/^/    /'
+            bash "$cap_sh" --only web 2>&1 | sed 's/^/    /' || OPTIONAL+=("capabilities")
             info "其余组件（frida / APKiD / nuclei / ffuf）按需补全："
             info "    ./setup/install-capabilities.sh --only all"
         fi
     else
         warn "缺少 setup/install-capabilities.sh，跳过"
+        OPTIONAL+=("capabilities-missing")
     fi
 else
     step "7/7  外部能力包（已跳过 --skip-capabilities）"
@@ -294,12 +329,13 @@ fi
 # ---------------------------------------------------------------- 6c. DSH 完整度评分
 # verify.sh 查的是仓库资产本身；DSH 的接线是否到位是另一张表（6 组 22 项）。
 DSH_HOME_DIR="${DSH_HOME:-$HOME/.dsh}"
-if [ -d "$DSH_HOME_DIR" ] && [ -f "$SCRIPT_DIR/verify-dsh.py" ] && [ -n "$PY_BIN" ]; then
+if [ "$SKIP_DSH" = 0 ] && [ -d "$DSH_HOME_DIR" ] && [ -f "$SCRIPT_DIR/verify-dsh.py" ] && [ -n "$PY_BIN" ]; then
     step "6c/7  DSH 接线完整度评分"
     if "$PY_BIN" "$SCRIPT_DIR/verify-dsh.py" 2>&1 | sed 's/^/    /'; then
         ok "DSH 完整度满分"
     else
         warn "DSH 完整度未满分，看上面的缺失清单（不阻塞其它 Agent）"
+        OPTIONAL+=("verify-dsh")
     fi
 fi
 
@@ -308,8 +344,7 @@ echo -e "\n${CYAN}==============================================================
 if [ ${#FAILED[@]} -eq 0 ]; then
     echo -e "  ${GREEN}🎉 Seep Reverse Lab 在当前系统部署完毕！${RESET}"
 else
-    echo -e "  ${YELLOW}⚠️  部署完成，但以下步骤未完全成功：${FAILED[*]}${RESET}"
-    echo -e "     工作台核心功能不受影响，按上方提示补齐即可。"
+    err "必选步骤失败：${FAILED[*]}"
 fi
 echo -e "${CYAN}================================================================================${RESET}"
 echo    "  下一步提示:"
@@ -318,4 +353,6 @@ echo    "     —— MCP 工具在会话启动时握手，不重开看不到新�
 echo    "  2. 在对话框中发送: lab： 即可开启测试"
 echo -e "${CYAN}================================================================================${RESET}"
 
-[ ${#FAILED[@]} -eq 0 ] && exit 0 || exit 0
+[ ${#OPTIONAL[@]} -eq 0 ] || info "Optional failures: ${OPTIONAL[*]}"
+[ ${#SKIPPED[@]} -eq 0 ] || info "Skipped: ${SKIPPED[*]}"
+[ ${#FAILED[@]} -eq 0 ] && exit 0 || exit 1
