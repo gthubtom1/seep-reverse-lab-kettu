@@ -2,10 +2,9 @@
 <#
   Seep Lab —— 一键配置 Pi Agent 运行环境 (加强版)
   包含：
-    1. 预检、备份并合并 mcp.json 与 settings.json
-    2. 同步 10 个 Skill
-    3. 同步提示词与安全放行扩展
-    4. 安装扩展包
+    1. 预检配置与普通文件
+    2. 同批备份并写入配置、技能、提示词和扩展
+    3. 安装扩展包
 #>
 [CmdletBinding()]
 param(
@@ -17,11 +16,21 @@ $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Root      = Split-Path -Parent $ScriptDir
 $NormalizedRoot = $Root.Replace('\', '/')
 $ToolDir   = Join-Path $Root 'Tool'
-# 允许用 SEEP_AGENT_DIR 覆盖（隔离部署 / 沙盒测试 / 自定义 agent 根目录）
-$AgentDir  = if ($env:SEEP_AGENT_DIR) { $env:SEEP_AGENT_DIR } else { Join-Path $env:USERPROFILE '.pi\agent' }
-$AgentDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($AgentDir)
-$SkillsDir = Join-Path $AgentDir 'skills'
-$ExtDir    = Join-Path $AgentDir 'extensions'
+# 在调用目录固定根路径，允许首次安装时目录尚不存在。
+$AgentDir = if ($env:SEEP_AGENT_DIR) {
+    $env:SEEP_AGENT_DIR
+} elseif ($env:PI_CODING_AGENT_DIR) {
+    $env:PI_CODING_AGENT_DIR
+} else {
+    $profileDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { $env:HOME }
+    if ([string]::IsNullOrWhiteSpace($profileDir)) { throw '无法确定用户目录' }
+    Join-Path $profileDir '.pi\agent' -ErrorAction Stop
+}
+if ([string]::IsNullOrWhiteSpace($AgentDir)) { throw 'Agent 目录不能为空白' }
+$provider = $drive = $null
+$AgentDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath(
+    $AgentDir, [ref]$provider, [ref]$drive)
+if ($provider.Name -ne 'FileSystem') { throw 'Agent 目录必须是文件系统路径' }
 
 function Write-Ok($m)   { Write-Host "    [OK] $m" -ForegroundColor Green }
 function Write-Warn($m) { Write-Host "    [!!] $m" -ForegroundColor Yellow }
@@ -63,6 +72,12 @@ function Resolve-SeepPython {
 }
 
 Write-Host "`n  === Pi Agent 环境配置 ===" -ForegroundColor Cyan
+
+$savedSeepDir = $env:SEEP_AGENT_DIR
+$savedPiDir = $env:PI_CODING_AGENT_DIR
+try {
+    $env:SEEP_AGENT_DIR = $AgentDir
+    $env:PI_CODING_AGENT_DIR = $AgentDir
 
 # 挂载核心 seep MCP
 $seepServerPy = "$NormalizedRoot/Tool/mcp/seep_mcp_server.py"
@@ -126,90 +141,33 @@ $defaults = [ordered]@{
     packages = $packages
 }
 
-function Invoke-ConfigGuard([switch]$Apply) {
+function Invoke-PiInstall {
     $ErrorActionPreference = 'Stop'
     $OutputEncoding = [Text.UTF8Encoding]::new($false)
-    $helper = Join-Path $ScriptDir 'mcp-merge.py'
-    $options = if ($Apply) { @('--backup-dir', $backup) }
+    $receipt = Join-Path $ScriptDir 'install_receipt.py'
+    $merge = Join-Path $ScriptDir 'mcp-merge.py'
     $json = ConvertTo-Json -InputObject $defaults -Depth 10 -Compress
-    $result = $json | & $configPython -I -B $helper protect-pi $AgentDir @options
-    if ($LASTEXITCODE -ne 0 -or $result -ne 'OK') { throw 'Pi 配置保护失败，请检查 mcp.json 和 settings.json。' }
-}
 
-# 首先校验两个原件，冲突时连备份和安装目录也不创建。
-Invoke-ConfigGuard
-
-# ---------------------------------------------------------------- 1. 目录与备份
-foreach ($d in @($AgentDir, $SkillsDir, $ExtDir)) {
-    if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
-}
-
-$backup = Join-Path $AgentDir ("backup-" + (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
-$needBackup = @('SYSTEM.md', 'AGENTS.md', 'mcp.json', 'settings.json')
-$hasOld = $false
-foreach ($f in $needBackup) {
-    if (Test-Path -LiteralPath (Join-Path $AgentDir $f)) { $hasOld = $true; break }
-}
-if ($hasOld) {
-    New-Item -ItemType Directory -Path $backup -ErrorAction Stop | Out-Null
-    $n = 0
-    foreach ($f in $needBackup) {
-        $p = Join-Path $AgentDir $f
-        if (Test-Path -LiteralPath $p) {
-            Copy-Item -LiteralPath $p -Destination $backup -ErrorAction Stop
-            $n++
-        }
+    $result = & $configPython -IB $receipt pi --agent $AgentDir --source $ToolDir --check
+    if ($LASTEXITCODE -ne 0 -or $result -isnot [string] -or $result -cne 'OK') {
+        throw 'Pi 普通文件预检失败，已停止安装。'
     }
-    Write-Ok "已安全备份原有配置 ($n 个文件) -> $backup"
-}
-
-Invoke-ConfigGuard -Apply
-Write-Ok 'mcp.json 与 settings.json 校验及合并完成'
-
-# ---------------------------------------------------------------- 2. Skill 同步
-$srcSkills = Join-Path $ToolDir 'skill'
-if (Test-Path $srcSkills) {
-    foreach ($s in (Get-ChildItem $srcSkills -Directory)) {
-        if ($s.Name -eq 'safe-skills') {
-            foreach ($sub in (Get-ChildItem $s.FullName -Directory)) {
-                $dst = Join-Path $SkillsDir $sub.Name
-                if (Test-Path $dst) { Remove-Item $dst -Recurse -Force }
-                Copy-Item $sub.FullName $dst -Recurse -Force
-            }
-            Write-Ok 'safe-skills 5 组 -> ~/.pi/agent/skills/'
-        } elseif ($s.Name -ne 'update') {
-            $dst = Join-Path $SkillsDir $s.Name
-            if (Test-Path $dst) { Remove-Item $dst -Recurse -Force }
-            Copy-Item $s.FullName $dst -Recurse -Force
-            Write-Ok "skill: $($s.Name)"
-        }
+    $result = $json | & $configPython -I -B $merge protect-pi $AgentDir
+    if ($LASTEXITCODE -ne 0 -or $result -isnot [string] -or $result -cne 'OK') {
+        throw 'Pi 配置预检失败，请检查 mcp.json 和 settings.json。'
     }
-} else { Write-Warn "未找到 $srcSkills" }
 
-# ---------------------------------------------------------------- 3. 提示词 + 扩展
-$srcPrompt = Join-Path $ToolDir 'prompts'
-$srcSystem = Join-Path $srcPrompt 'SYSTEM.md'
-if (Test-Path $srcSystem) {
-    # 存为 seep-system.md 供扩展按会话动态加载，避免替换全局默认提示词污染日常对话
-    Copy-Item $srcSystem (Join-Path $AgentDir 'seep-system.md') -Force
-    $oldSystem = Join-Path $AgentDir 'SYSTEM.md'
-    if (Test-Path $oldSystem) { Remove-Item $oldSystem -Force }
-    Write-Ok "prompt: seep-system.md (会话按需加载)"
-}
-$srcAgents = Join-Path $srcPrompt 'AGENTS.md'
-if (Test-Path $srcAgents) {
-    Copy-Item $srcAgents (Join-Path $AgentDir 'AGENTS.md') -Force
-    Write-Ok "prompt: AGENTS.md"
-}
-$srcExt = Join-Path $srcPrompt 'extensions'
-if (Test-Path $srcExt) {
-    foreach ($f in (Get-ChildItem $srcExt -Filter '*.ts')) {
-        Copy-Item $f.FullName (Join-Path $ExtDir $f.Name) -Force
-        Write-Ok "extension: $($f.Name)"
+    # 两次管道使用同一份 UTF-8 默认配置，只有本次调用写入用户目录。
+    $result = $json | & $configPython -IB $receipt pi --agent $AgentDir --source $ToolDir --defaults
+    if ($LASTEXITCODE -ne 0 -or $result -isnot [string] -or $result -cne 'OK') {
+        throw 'Pi 配置与普通文件写入失败，已停止安装。'
     }
 }
 
-# ---------------------------------------------------------------- 4. 安装扩展包
+Invoke-PiInstall
+Write-Ok 'Pi 配置与普通文件同步完成'
+
+# ---------------------------------------------------------------- 3. 安装扩展包
 if (-not $SkipPackages) {
     $pi = Get-Command pi -ErrorAction SilentlyContinue
     if ($pi) {
@@ -223,3 +181,7 @@ if (-not $SkipPackages) {
 }
 
 exit 0
+} finally {
+    $env:SEEP_AGENT_DIR = $savedSeepDir
+    $env:PI_CODING_AGENT_DIR = $savedPiDir
+}

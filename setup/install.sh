@@ -6,16 +6,14 @@
 #   1. 环境探测（python3 / node / radare2）
 #   2. 解压离线依赖 + 赋执行权限
 #   3. 安装 Python mcp 协议库（PEP 668 兜底）
-#   4. 备份 + 安全增量合并 ~/.pi/agent/mcp.json（不再整体覆盖）
-#   5. 同步技能（先删后拷）/ 提示词 / 扩展
+#   4. 预检普通文件和 mcp.json
+#   5. 同批备份并写入配置、技能、提示词和扩展
 #   6. 生成 DSH 配置（cordis.generated.yml / AGENTS.md）
 #   7. 可选：补齐外部能力包
 #
 # 关键修正（相对旧版）
 #   · 旧版 `sed template > mcp.json` 会**整体覆盖**，用户自加 MCP 与 playwright
-#     token 直接丢失，且没有备份。现在改走 setup/mcp-merge.py：备份 + 只 upsert
-#     工作台托管的条目。
-#   · 技能同步改为「先删后拷」，避免上游删掉的文件在本地残留。
+#     token 直接丢失。现在用 mcp-merge.py 只读预检，由 install_receipt.py 统一写入。
 #   · 补上 PEP 668 兜底，uv 托管的解释器不再必然失败。
 #
 # 用法：
@@ -32,8 +30,21 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 TOOL_DIR="$ROOT/Tool"
 SAFE_DIR="$TOOL_DIR/mcp/Tool/safe"
-# 允许用 SEEP_AGENT_DIR 覆盖（沙盒测试 / 自定义 agent 根目录）
-AGENT_DIR="${SEEP_AGENT_DIR:-$HOME/.pi/agent}"
+# 按调用目录固定相对路径，兼容 Git Bash 盘符和 UNC 路径。
+AGENT_DIR="${SEEP_AGENT_DIR:-${PI_CODING_AGENT_DIR:-${HOME:?无法确定用户目录}/.pi/agent}}"
+if [[ ! "$AGENT_DIR" =~ [^[:space:]] ]]; then
+    echo 'Agent 目录不能为空白' >&2
+    exit 1
+fi
+case "$AGENT_DIR" in
+    /*|[A-Za-z]:[/\\]*|\\\\*) ;;
+    *) AGENT_DIR="$PWD/$AGENT_DIR" ;;
+esac
+# Git Bash 对含方括号的参数可能跳过自动转换，Windows Python 会把 /d/... 当作当前盘下的 d 目录。
+if [[ ( "$OSTYPE" == msys* || "$OSTYPE" == cygwin* ) && "$AGENT_DIR" == /[A-Za-z]/* ]]; then
+    AGENT_DIR="${AGENT_DIR:1:1}:${AGENT_DIR:2}"
+fi
+export SEEP_AGENT_DIR="$AGENT_DIR" PI_CODING_AGENT_DIR="$AGENT_DIR"
 
 GREEN="\033[1;32m"; RED="\033[1;31m"; YELLOW="\033[1;33m"
 CYAN="\033[1;36m"; WHITE="\033[1;37m"; GRAY="\033[0;37m"; RESET="\033[0m"
@@ -166,86 +177,31 @@ else
     step "3/7  安装 Python mcp 协议库（已跳过 --skip-python）"
 fi
 
-# ---------------------------------------------------------------- 4. mcp.json 安全合并
-step "4/7  备份并安全合并 ~/.pi/agent/mcp.json"
+protect_pi_files() {
+    local result
+    if ! result="$("$PY_BIN" -IB "$SCRIPT_DIR/install_receipt.py" pi --agent "$AGENT_DIR" --source "$TOOL_DIR" "$@")" ||
+       [[ "${result%$'\r'}" != OK ]]; then
+        err "Pi 配置与普通文件保护失败，已停止安装。"
+        exit 1
+    fi
+}
+
+# ---------------------------------------------------------------- 4. 只读预检
 if [ "$SKIP_PI" = 0 ]; then
-    merge_py="$SCRIPT_DIR/mcp-merge.py"
-    if [ -f "$merge_py" ]; then
-        MERGE_JSON="$("$PY_BIN" "$merge_py" --root "$ROOT" --python "$PY_BIN"             --target "$AGENT_DIR/mcp.json" --json 2>&1)"
-        MERGE_RC=$?
-        if [ "$MERGE_RC" -eq 0 ]; then
-            ok "mcp.json 已安全合并（自定义 MCP 条目完整保留）"
-            echo "$MERGE_JSON" | sed 's/^/        /'
-            PRESERVED_LIST="$MERGE_JSON"
-        else
-            warn "mcp.json 合并失败："
-            echo "$MERGE_JSON" | sed 's/^/        /'
-            FAILED+=("mcp-merge")
-        fi
-    else
-        warn "缺少 setup/mcp-merge.py，无法安全合并；跳过（未覆盖你现有的 mcp.json）"
-        FAILED+=("mcp-merge-missing")
+    step "4/7  预检 Pi 普通文件与 $AGENT_DIR/mcp.json"
+    protect_pi_files --check
+    if ! "$PY_BIN" "$SCRIPT_DIR/mcp-merge.py" --root "$ROOT" --python "$PY_BIN" \
+            --target "$AGENT_DIR/mcp.json" --dry-run --json >/dev/null; then
+        err "mcp.json 预检失败，已停止安装。"
+        exit 1
     fi
+
+    step "5/7  同步 Pi 配置、技能、提示词和扩展"
+    protect_pi_files --template-python "$PY_BIN"
+    ok "Pi 配置与普通文件同步完成"
 else
-    info "已跳过 --skip-pi"
-fi
-
-# ---------------------------------------------------------------- 5. 技能与提示词
-if [ "$SKIP_PI" = 0 ]; then
-    step "5/7  同步技能 / 提示词 / 扩展"
-    mkdir -p "$AGENT_DIR/skills" "$AGENT_DIR/extensions" || FAILED+=("pi-directories")
-
-    for s in "$TOOL_DIR/skill/"*; do
-        [ -d "$s" ] || continue
-        sname="$(basename "$s")"
-        [ "$sname" = "update" ] && continue
-        if [ "$sname" = "safe-skills" ]; then
-            for sub in "$s/"*; do
-                [ -d "$sub" ] || continue
-                dst="$AGENT_DIR/skills/$(basename "$sub")"
-                if rm -rf "$dst" && cp -r "$sub" "$dst"; then
-                    ok "skill: $(basename "$sub")"
-                else
-                    FAILED+=("skill:$(basename "$sub")")
-                fi
-            done
-        else
-            dst="$AGENT_DIR/skills/$sname"
-            if rm -rf "$dst" && cp -r "$s" "$dst"; then
-                ok "skill: $sname"
-            else
-                FAILED+=("skill:$sname")
-            fi
-        fi
-    done
-
-    if [ -f "$TOOL_DIR/prompts/SYSTEM.md" ]; then
-        if cp "$TOOL_DIR/prompts/SYSTEM.md" "$AGENT_DIR/seep-system.md"; then
-            rm -f "$AGENT_DIR/SYSTEM.md" 2>/dev/null || true
-            ok "prompt: seep-system.md（会话按需加载）"
-        else
-            FAILED+=("prompt:seep-system.md")
-        fi
-    fi
-    if [ -f "$TOOL_DIR/prompts/AGENTS.md" ]; then
-        if cp "$TOOL_DIR/prompts/AGENTS.md" "$AGENT_DIR/AGENTS.md"; then
-            ok "prompt: AGENTS.md"
-        else
-            FAILED+=("prompt:AGENTS.md")
-        fi
-    fi
-    if [ -d "$TOOL_DIR/prompts/extensions" ]; then
-        for f in "$TOOL_DIR/prompts/extensions/"*.ts; do
-            [ -f "$f" ] || continue
-            if cp "$f" "$AGENT_DIR/extensions/"; then
-                ok "extension: $(basename "$f")"
-            else
-                FAILED+=("extension:$(basename "$f")")
-            fi
-        done
-    fi
-else
-    step "5/7  同步技能 / 提示词 / 扩展（已跳过 --skip-pi）"
+    step "4/7  Pi 文件与配置预检（已跳过 --skip-pi）"
+    step "5/7  同步 Pi 配置、技能、提示词和扩展（已跳过 --skip-pi）"
 fi
 
 # ---------------------------------------------------------------- 6. 生成 DSH 配置

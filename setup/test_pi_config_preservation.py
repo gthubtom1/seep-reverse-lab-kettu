@@ -32,10 +32,14 @@ class PiPreservation:
         temp = tempfile.TemporaryDirectory(dir=SETUP.parent, prefix="pi config ")
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        for directory in ("setup", "Tool/mcp", "Tool/skill", "bin", "home", "tmp"):
+        for directory in ("setup", "Tool/mcp", "Tool/skill/demo", "Tool/prompts/extensions", "bin", "home", "tmp"):
             (self.root / directory).mkdir(parents=True)
-        for name in ("install-pi.ps1", "mcp-merge.py"):
+        for name in ("install-pi.ps1", "mcp-merge.py", "install_receipt.py"):
             shutil.copyfile(SETUP / name, self.root / "setup" / name)
+        self.files = {"seep-system.md": "prompts/SYSTEM.md", "AGENTS.md": "prompts/AGENTS.md",
+                      "extensions/demo.ts": "prompts/extensions/demo.ts", "skills/demo/x": "skill/demo/x"}
+        for source in self.files.values():
+            (self.root / "Tool" / source).write_bytes(source.encode())
         (self.root / "Tool/mcp/mcp.json.template").write_bytes(encode(TEMPLATE))
         (self.root / "Tool/mcp/stub.py").write_text("raise SystemExit(91)\n", encoding="ascii")
 
@@ -49,7 +53,7 @@ class PiPreservation:
         scratch = str(self.root / "tmp")
         self.env = {key: os.environ[key] for key in ("SystemRoot", "WINDIR", "ComSpec", "PATHEXT")}
         self.env.update(
-            PATH=os.pathsep.join((str(tools), str(Path(sys.executable).parent))),
+            PATH=str(tools),
             HOME=home, USERPROFILE=home, APPDATA=home, LOCALAPPDATA=home,
             TMP=scratch, TEMP=scratch, PSModuleAnalysisCachePath=str(self.root / "tmp/cache"),
             POWERSHELL_UPDATECHECK="Off", POWERSHELL_TELEMETRY_OPTOUT="1",
@@ -78,6 +82,85 @@ class PiPreservation:
         self.assertIsInstance(settings["packages"], list)
         self.assertTrue(settings["packages"])
         return mcp, settings
+
+    def test_ordinary_files_preserve_legacy_and_unrelated_files(self):
+        agent = self.root / "ordinary files"
+        (agent / "skills/demo").mkdir(parents=True)
+        (agent / "skills/demo/personal").write_bytes(b"local")
+        (agent / "SYSTEM.md").write_bytes(b"legacy")
+        for _ in range(2):
+            self.assertEqual(self.install(agent), 0)
+            self.assertEqual((agent / "SYSTEM.md").read_bytes(), b"legacy")
+            self.assertEqual((agent / "skills/demo/personal").read_bytes(), b"local")
+            for name, source in self.files.items():
+                self.assertEqual((agent / name).read_bytes(), source.encode())
+
+    def test_file_conflict_stops_before_config_merge(self):
+        for name in self.files:
+            with self.subTest(name=name):
+                agent = Path(tempfile.mkdtemp(dir=self.root))
+                (agent / name).parent.mkdir(parents=True, exist_ok=True)
+                originals = {name: MARKER.encode(), "mcp.json": b'{}', "settings.json": b'{}'}
+                for filename, data in originals.items():
+                    (agent / filename).write_bytes(data)
+                before = set(agent.rglob("*"))
+                self.assertNotEqual(self.install(agent), 0)
+                self.assertEqual(set(agent.rglob("*")), before)
+                for filename, data in originals.items():
+                    self.assertEqual((agent / filename).read_bytes(), data)
+
+    def test_late_config_failure_rolls_back_one_batch(self):
+        agent = self.root / "locked settings"
+        agent.mkdir()
+        originals = {"mcp.json": b'{}\r\n', "settings.json": b'{"packages": []}\r\n'}
+        for name, data in originals.items():
+            (agent / name).write_bytes(data)
+        # Windows permits reads and backups but blocks replacement of this open file.
+        with (agent / "settings.json").open("rb"):
+            self.assertNotEqual(self.install(agent), 0)
+        backup, = agent.glob("backup-*")
+        for name, data in originals.items():
+            self.assertEqual((backup / name).read_bytes(), data)
+            self.assertEqual((agent / name).read_bytes(), data)
+        for name in (*self.files, ".seep-install-receipt.json"):
+            self.assertFalse((agent / name).exists(), name)
+        self.assertEqual(self.install(agent), 0)
+        self.assertTrue(json.loads((agent / "settings.json").read_bytes())["packages"])
+
+    def test_pipeline_requires_exact_success_and_identical_defaults(self):
+        # Both stubs record stdin before returning a controlled native status and response.
+        probe = r'''
+from pathlib import Path
+import os, sys
+if '--check' in sys.argv:
+    print('OK')
+    sys.exit(0)
+phase = 'check' if 'protect-pi' in sys.argv else 'apply'
+if phase == 'apply':
+    assert '--defaults' in sys.argv
+else:
+    assert '--backup-dir' not in sys.argv
+Path(phase).write_bytes(sys.stdin.buffer.read())
+if phase == os.environ['FAIL_PHASE']:
+    print(os.environ['RESPONSE'])
+    sys.exit(int(os.environ['STATUS']))
+print('OK')
+'''
+        for name in ("mcp-merge.py", "install_receipt.py"):
+            (self.root / "setup" / name).write_text(probe, encoding="utf-8")
+        agent = self.root / "unused"
+        for phase, response, status in (("check", "OK\nOK", 0), ("apply", "OK", 7), ("apply", "ok", 0)):
+            with self.subTest(phase=phase, response=response, status=status):
+                self.env.update(FAIL_PHASE=phase, RESPONSE=response, STATUS=str(status))
+                (self.root / "apply").unlink(missing_ok=True)
+                self.assertNotEqual(self.install(agent), 0)
+                checked = (self.root / "check").read_bytes()
+                self.assertIn("packages", json.loads(checked.decode("utf-8")))
+                if phase == "check":
+                    self.assertFalse((self.root / "apply").exists())
+                else:
+                    self.assertEqual((self.root / "apply").read_bytes(), checked)
+                self.assertFalse(agent.exists())
 
     def test_merge_preserves_user_servers_and_fields(self):
         defaults, _ = self.fresh_config()
@@ -139,6 +222,7 @@ class PiPreservation:
         changed = [filename for filename, data in originals.items()
                    if not (agent / filename).is_file() or (agent / filename).read_bytes() != data]
         self.assertTrue(code != 0 and not changed, f"exit={code}, changed={changed}")
+        self.assertEqual(set(agent.iterdir()), {agent / name for name in originals})
 
     def test_invalid_json_and_duplicate_keys(self):
         for name in ("mcp.json", "settings.json"):
