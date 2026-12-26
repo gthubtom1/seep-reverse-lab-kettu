@@ -60,4 +60,4 @@
 
 8. **卸载与快照（#12）**。按安装时的目录设置环境变量后，用 `setup/uninstall.ps1 -DryRun` 或 `setup/uninstall.sh --dry-run` 预览 Pi 卸载。存在收据时仅移除指纹匹配的文件、配置项和已清空的列明目录；无收据时不删除文件、包或配置条目，深度清理也不按名称接管。旧备份仍可用于恢复。共享根单独预览，核对后加 `--apply`。用 `python -IB setup/pi-agent-snapshot.py snapshot before.json --shared-root "<共享根>"` 采集两根，操作后用相同参数生成 `after.json`，再运行 `python -IB setup/pi-agent-snapshot.py diff before.json after.json`。共享根须有有效收据，只比较列明项。省略 `--shared-root` 时只检查 Pi；快照保存到受管目录以外。
 
-9. **普通安装入口（#06、#09）**。PowerShell 必要步骤失败会传递非零退出码；可选步骤失败单独提示。Bash 的 Pi 预检和写入共用 `SEEP_MCP_TEMPLATE` 指定的文件，未设置时读取 `Tool/mcp/mcp.json.template`。当前分支没有随附默认模板。缺失、内容无效或无受支持条目时，在解压和安装 Python 依赖前停止；`--skip-pi` 跳过此项预检及写入。
+9. **普通安装入口（#06、#09）**。PowerShell 必要步骤失败会传递非零退出码；可选步骤失败单独提示。Bash 的 Pi 预检和写入共用 `SEEP_MCP_TEMPLATE` 指定的文件，未设置时读取 `Tool/mcp/mcp.json.template`。该模板随仓库提交并登记为 `KETTU-MCP-TEMPLATE`，含 `seep`、`js-reverse`、`playwright` 三个受管条目及 `<SEEP_ROOT>`、`<SEEP_PYTHON>` 占位符；`ida` 仍由 `SEEP_IDA_ROOT` 或 `--ida-root` 触发。缺失、内容无效或无受支持条目时，在解压和安装 Python 依赖前停止；`--skip-pi` 跳过此项预检及写入。
