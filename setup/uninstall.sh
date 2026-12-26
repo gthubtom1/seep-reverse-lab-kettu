@@ -269,6 +269,8 @@ if [ -L "$RECEIPT" ] || [ -e "$RECEIPT" ]; then
     REMOVE=(python -IB "$HELPER" remove --agent "$CONFIG_DIR")
     [ "$KEEP_SKILLS" = "1" ] && REMOVE+=(--keep-skills)
     [ "$KEEP_PROMPTS" = "1" ] && REMOVE+=(--keep-prompts)
+    [ "$KEEP_MCP" = "1" ] && REMOVE+=(--keep-mcp)
+    [ "$KEEP_PACKAGES" = "1" ] && REMOVE+=(--keep-packages)
 
     step '按安装收据预览将要移除的内容'
     PREVIEW="$("${REMOVE[@]}")" || exit $?

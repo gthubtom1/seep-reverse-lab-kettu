@@ -21,14 +21,14 @@
 2. **核对参数与安装结果**
 
    - `-Python` 指定解释器，省略时自动探测。写入前检查 Python 3.11+ 和隔离启动，指定的解释器未通过检查即停止。缺 `mcp` 时默认调用 `setup/install-python.ps1`，补装或复检失败即停止。`-SkipDeps` 跳过补装、离线包解压和 JS 构建，仍做预检和导入检查。此时若导入失败，`degraded=true`，跳过 `seep` 服务，其他服务独立判断。
-   - Node 服务需找到 Node 和对应入口，Playwright 还需 `node_modules`。`-IdaRoot` 优先于 `SEEP_IDA_ROOT`，目录中有 `ida.exe` 才调用 IDA 安装助手，取得配置后才纳入服务。`-SkipIda` 跳过该助手和服务。`-SkipDeps` 会让该助手跳过 pip 安装，仍检查本地已有文件。
+   - 默认校验三个离线归档的路径、文件内容和必要标记，只补缺项，遇到缺包、损坏或本地冲突即停。旧构建按源码及配置文件时间检查；失败的新构建会隔离保留。`-SkipDeps` 时不验证归档或构建时效。Node 服务须有 Node、非空入口和依赖标记。`-IdaRoot` 优先于 `SEEP_IDA_ROOT`，目录中有 `ida.exe` 才调用 IDA 安装助手，取得配置后才纳入服务。`-SkipIda` 跳过该助手和服务。`-SkipDeps` 会让该助手跳过 pip 安装，仍检查本地已有文件。
    - 脚本在 `agent_dir` 写入 `AGENTS.md`、`seep-system.md`，保留旧 `SYSTEM.md`，在 `extensions/` 安装 `security-audit-interceptor.ts`、`load-system-prompt.ts` 和 `cmd-guard`。
    - 默认将库存脚本复制到 `agent_dir/seep-inventory/tool_inventory.py` 并在已安装的 `AGENTS.md` 写入调用路径。`-SkipInventory` 跳过两项，`tool_inventory` 为 `null`。源脚本缺失时告警，摘要也将此项留空。用户的 `tools.json` 不属于安装文件。
    - `Tool/skill` 复制到 `shared_skills_dir`，排除 `update`，展平 `safe-skills`，发现无收据的同名目录会停止。已受管目录只更新内容未被改动的文件。`-SkipSkills` 跳过复制和清单生成，`shared_skills_manifest` 和 `shared_receipt` 均为 `null`。
 
 3. **核对 MCP 加载路径**。`mcp_services` 仅列出本次生成的服务，`degraded` 只反映 Python 的 `mcp` 导入情况。服务列表为空时，`state/kettu-mcp-add.json` 为 `{}`，`pi_mcp` 为 `null`，跳过 Pi 的 `mcp.json` 写入和 Kettu 登记。跳过的项目可能留有旧文件或旧条目。
 
-   - **Pi 原生配置**。有服务时脚本创建或合并 `agent_dir/mcp.json`，只补缺失项。同名项的启动命令及参数一致时保留其全部字段，包括自定义环境变量、超时和停用状态。备份与待写文件的原始内容必须一致。`pi_mcp` 记录路径。
+   - **Pi 原生配置**。有服务时脚本创建或合并 `agent_dir/mcp.json`，只补缺失项。同名项的启动命令及参数一致时保留其全部字段，包括自定义环境变量、超时和停用状态。备份与待写文件的原始内容必须一致。`pi_mcp` 记录路径。遇到已知别名或相同启动命令和参数时跳过重复项；损坏的 JSON、重复键或归属冲突会阻止写入。普通 Pi 的包列表按包名去重，保留版本、对象、禁用和筛选设置。本地包优先读取清单中的名称。识别多个可能的客户端时保留原记录，实际加载结果需在宿主核对。
    - **Kettu 分配**。安装器生成登记文件。先查已有服务，按需登记并分配给目标 Bot。用 `mcp_add_file` 所指文件的键作服务名、值作 `add_mcp_server` 的配置字符串。避免与 Pi 重复加载，勿盲目全局开关。
 
 4. **在接单端验收**。确认 Bot 与角色匹配，重启智能体后用新会话检查所需技能的 `SKILL.md` 能否读取，逐项记录服务是否已登记、接单会话是否可见、无害自检是否通过。未测项标明未测。
@@ -37,7 +37,9 @@
 
 5. **更新**。先核对工作树、目标提交、远端和分支跟踪关系，勿假定已配置 `upstream` 或跟踪分支。按维护者确认的版本同步，保留原摘要、清单和备份，核对参数后再重跑轻量安装脚本。对比新旧配置，复核两条加载路径和接单端结果。
 
-6. **收据与旧安装（#03）**。安装摘要中的 `agent_receipt` 和 `shared_receipt` 分别指向对应根下的 `.seep-install-receipt.json`。收据只记录安装器实际写入的路径、类型、文件大小和摘要；目录归属不覆盖用户新增的子项。Pi 中完全相同的旧文件保留但不接管，遇到不同内容、在用的受管文件缺失或被改动时停止。先核对原件与本地修改，再决定如何处理。更新只清理本次组件中已退役且指纹仍相符的文件及空目录。配置会备份，但不列入卸载清单。
+6. **收据与旧安装（#03）**。安装摘要中的 `agent_receipt` 和 `shared_receipt` 分别指向对应根下的 `.seep-install-receipt.json`。普通文件收据记录安装器实际写入的路径、类型、文件大小和摘要；目录归属不覆盖用户新增的子项。Pi 中完全相同的旧文件保留但不接管，遇到不同内容、在用的受管文件缺失或被改动时停止。先核对原件与本地修改，再决定如何处理。更新只清理本次组件中已退役且指纹仍相符的文件及空目录。
+
+   旧版 v1 收据不接管已有配置。v2 另按字段保存本次实际新增的服务和包的指纹，不保存配置原文。预览按服务名、包下标列出删除项。卸载只移除唯一匹配的条目，保留用户手改和重复项；`release` 表示仅放弃旧记录。若要保留整个字段及其收据，使用 `-KeepMcp`、`-KeepPackages` 或 Bash 的 `--keep-mcp`、`--keep-packages`。
 
 7. **故障与恢复（#04）**。普通 Pi 文件和配置按批备份；轻量安装同时处理共享文件和状态。所有备份准备好后才替换，遇错尝试逆序还原。依赖安装、外部程序、Bot 和服务登记不在此范围内。进程被强制结束或自动恢复失败时，按同一批次后缀核对各根的 `.seep-recovery.json`，逐根预览，确认后加 `--apply`。缺少备份、日志校验失败或文件后来又被修改时先保留现场。不要把备份目录整体复制回去。
 
@@ -54,4 +56,6 @@
    python -IB setup/install_receipt.py remove --scope shared --agent "<共享根>"
    ```
 
-8. **卸载与快照（#12）**。按安装时的目录设置环境变量后，用 `setup/uninstall.ps1 -DryRun` 或 `setup/uninstall.sh --dry-run` 预览 Pi 卸载。存在收据时仅移除指纹匹配的列明文件和已清空的列明目录；无收据时走旧版兼容流程，保留全部技能目录。共享根单独预览，核对后加 `--apply`。用 `python -IB setup/pi-agent-snapshot.py snapshot before.json --shared-root "<共享根>"` 采集两根，操作后用相同参数生成 `after.json`，再运行 `python -IB setup/pi-agent-snapshot.py diff before.json after.json`。共享根须有有效收据，只比较列明项。省略 `--shared-root` 时只检查 Pi；快照保存到受管目录以外。
+8. **卸载与快照（#12）**。按安装时的目录设置环境变量后，用 `setup/uninstall.ps1 -DryRun` 或 `setup/uninstall.sh --dry-run` 预览 Pi 卸载。存在收据时仅移除指纹匹配的文件、配置项和已清空的列明目录；无收据时走旧版兼容流程，保留全部技能目录。共享根单独预览，核对后加 `--apply`。用 `python -IB setup/pi-agent-snapshot.py snapshot before.json --shared-root "<共享根>"` 采集两根，操作后用相同参数生成 `after.json`，再运行 `python -IB setup/pi-agent-snapshot.py diff before.json after.json`。共享根须有有效收据，只比较列明项。省略 `--shared-root` 时只检查 Pi；快照保存到受管目录以外。
+
+9. **普通安装入口（#06、#09）**。PowerShell 必要步骤失败会传递非零退出码；可选步骤失败单独提示。Bash 的 Pi 预检和写入共用 `SEEP_MCP_TEMPLATE` 指定的文件，未设置时读取 `Tool/mcp/mcp.json.template`。当前分支没有随附默认模板。缺失、内容无效或无受支持条目时，在解压和安装 Python 依赖前停止；`--skip-pi` 跳过此项预检及写入。

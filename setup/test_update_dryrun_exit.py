@@ -158,12 +158,17 @@ case "$1" in
         [[ "$6" == --target && "$7" == "$SEEP_AGENT_DIR/mcp.json" && "$8" == --dry-run ]] || exit 95
         exec "$TEST_PYTHON" -IB "$@" ;;
     -IB)
+        if [[ "$2" == "$PWD/setup/dependency_integrity.py" && "$3" == --node-only ]]; then
+            [[ "$BAD_ARCHIVE" == 1 ]] && exit 9
+            echo 'OK 1'
+            exit 0
+        fi
         [[ "$2" == "$PWD/setup/install_receipt.py" && "$3" == pi ]] || exit 91
         [[ "$4" == --agent && "$5" == "$SEEP_AGENT_DIR" && "$6" == --source && "$7" == "$PWD/Tool" ]] || exit 92
         phase=apply
         if [[ $# == 8 && "$8" == --check ]]; then
             phase=check
-        elif [[ $# != 9 || "$8" != --template-python || "$9" != "$SEEP_PYTHON" ]]; then
+        elif [[ $# != 11 || "$8" != --template-python || "$9" != "$SEEP_PYTHON" || "${10}" != --template ]]; then
             exit 93
         fi
         echo "receipt $phase" >> calls
@@ -268,14 +273,56 @@ echo '{}' > "$PI_CODING_AGENT_DIR/mcp.json"
         self.check_report(self.cli("--no-pull", "--skip-verify", "--skip-capabilities", VERIFY_RC="9"))
         self.assertEqual(self.calls.strip(), "install 1 --skip-capabilities")
 
-    def installer(self, *args, **options):
+    def installer(self, *args, template='{"mcpServers":{"seep":{"command":"<SEEP_PYTHON>"}}}', **options):
         for name in ("install.sh", "install_receipt.py", "mcp-merge.py"):
             shutil.copyfile(SOURCE / "setup" / name, self.root / "setup" / name)
         for name in ("prompts/SYSTEM.md", "prompts/AGENTS.md", "prompts/extensions/demo.ts", "skill/demo/x"):
             self.write("Tool/" + name, "fixture")
-        self.write("Tool/mcp/mcp.json.template", '{"mcpServers":{"seep":{"command":"<SEEP_PYTHON>"}}}')
+        if template is None:
+            (self.root / 'Tool/mcp/mcp.json.template').unlink(missing_ok=True)
+        else:
+            self.write('Tool/mcp/mcp.json.template', template)
         self.write("setup/generate-configs.py", "")
         return self.cli(*args, script="install", **options)
+
+    def test_invalid_template_fails_before_any_install_step(self):
+        template = self.root / 'Tool/mcp/mcp.json.template'
+        for raw in (None, '{', '{}', '{"mcpServers":{}}', '{"mcpServers":{"seep":{"command":""}}}'):
+            with self.subTest(raw=raw):
+                before = self.default_files()
+                self.installer(template=raw, expected=1)
+                self.assertIn('mcp-merge.py', self.calls)
+                self.assertNotIn(' -m pip', self.calls)
+                self.assertNotIn('dependency_integrity.py', self.calls)
+                self.assertNotIn('receipt apply', self.calls)
+                self.assertNotIn('generate-configs.py', self.calls)
+                self.assertEqual(before, self.default_files())
+                self.assertEqual(template.exists(), raw is not None)
+        self.installer('--skip-pi', '--skip-dsh', '--skip-capabilities', template=None)
+        self.assertNotIn('mcp-merge.py', self.calls)
+
+    def test_explicit_template_used_for_preflight_and_apply(self):
+        path = 'external template.json'
+        fixture = {'mcpServers': {'seep': {'command': 'demo-external'}}}
+        self.write(path, json.dumps(fixture))
+        self.installer(template=None, SEEP_MCP_TEMPLATE=path)
+        self.assertEqual(json.loads((self.agent / 'mcp.json').read_bytes()), fixture)
+        self.assertEqual(self.calls.count('--template ' + path), 2)
+        before = self.default_files()
+        self.installer(SEEP_MCP_TEMPLATE='missing.json', expected=1)
+        self.assertEqual(before, self.default_files())
+        self.assertNotIn(' -m pip', self.calls)
+
+    def test_dependency_failure_stops_before_config_and_pip(self):
+        (self.root / 'Tool/mcp/Tool/safe').mkdir(parents=True)
+        self.installer(expected=1, BAD_ARCHIVE='1')
+        self.assertIn('dependency_integrity.py --node-only', self.calls)
+        self.assertNotIn(' -m pip', self.calls)
+        self.assertNotIn('receipt apply', self.calls)
+        self.assertNotIn('generate-configs.py', self.calls)
+        self.installer()
+        self.assertEqual(self.calls.count('dependency_integrity.py'), 1)
+        self.assertIn('receipt apply', self.calls)
 
     def test_required_install_steps(self):
         for name in ("-m", "mcp-merge.py", "generate-configs.py"):

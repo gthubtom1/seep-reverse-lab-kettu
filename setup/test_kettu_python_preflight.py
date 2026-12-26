@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from zipfile import ZipFile
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -17,6 +18,7 @@ INSTALLER = Path("setup/kettu-bot/install-kettu-bot.ps1")
 PYTHON = r"""@echo off
 if /i "%~nx3"=="mcp-merge.py" goto protect
 if /i "%~nx3"=="install_receipt.py" goto protect
+if /i "%~nx3"=="dependency_integrity.py" goto protect
 goto probe
 :protect
     "%GUARD_PYTHON%" %*
@@ -102,6 +104,23 @@ class Preflight:
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.touch()
+        safe = self.root / "Tool/mcp/Tool/safe"
+        for module in ("js-reverse-mcp", "playwright-mcp"):
+            folder = safe / module
+            folder.mkdir(parents=True, exist_ok=True)
+            with ZipFile(folder / "node_modules.zip", "w") as archive:
+                archive.writestr("node_modules/stub/package.json", "{}")
+                archive.writestr("node_modules/stub/file.txt", "fixture")
+        js = safe / "js-reverse-mcp"
+        (js / "node_modules/stub").mkdir(parents=True)
+        (js / "node_modules/stub/package.json").write_bytes(b"{}")
+        (js / "build/src/index.js").write_bytes(b"fixture")
+        (safe / "ida-pro-mcp").mkdir()
+        with ZipFile(safe / "ida-pro-mcp/venv.zip", "w") as archive:
+            archive.writestr(".venv/pyvenv.cfg", "fixture")
+            archive.writestr(".venv/Scripts/python.exe", "fixture")
+        for helper in ("dependency_integrity.py", "extract-deps.ps1"):
+            shutil.copyfile(ROOT / "setup" / helper, self.root / "setup" / helper)
         shutil.copyfile(ROOT / INSTALLER, self.root / INSTALLER)
         shutil.copyfile(ROOT / "setup/mcp-merge.py", self.root / "setup/mcp-merge.py")
         shutil.copyfile(ROOT / "setup/install_receipt.py", self.root / "setup/install_receipt.py")

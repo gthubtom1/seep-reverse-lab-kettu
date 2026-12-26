@@ -16,10 +16,21 @@ param(
 
 $ErrorActionPreference = 'Continue'
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$Root      = Split-Path -Parent $ScriptDir
-# 允许用 SEEP_AGENT_DIR 覆盖（隔离部署 / 沙盒测试 / 自定义 agent 根目录）
-$AgentDir  = if ($env:SEEP_AGENT_DIR) { $env:SEEP_AGENT_DIR } else { Join-Path $env:USERPROFILE '.pi\agent' }
-$McpJson   = Join-Path $AgentDir 'mcp.json'
+# 在调用目录固定根路径，允许首次安装时目录尚不存在。
+$AgentDir = if ($env:SEEP_AGENT_DIR) {
+    $env:SEEP_AGENT_DIR
+} elseif ($env:PI_CODING_AGENT_DIR) {
+    $env:PI_CODING_AGENT_DIR
+} else {
+    $profileDir = if ($env:USERPROFILE) { $env:USERPROFILE } else { $env:HOME }
+    if ([string]::IsNullOrWhiteSpace($profileDir)) { throw '无法确定用户目录' }
+    Join-Path $profileDir '.pi\agent' -ErrorAction Stop
+}
+if ([string]::IsNullOrWhiteSpace($AgentDir)) { throw 'Agent 目录不能为空白' }
+$provider = $drive = $null
+$AgentDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath(
+    $AgentDir, [ref]$provider, [ref]$drive)
+if ($provider.Name -ne 'FileSystem') { throw 'Agent 目录必须是文件系统路径' }
 
 function Write-Ok($m)   { Write-Host "    [OK] $m" -ForegroundColor Green }
 function Write-Warn($m) { Write-Host "    [!!] $m" -ForegroundColor Yellow }
@@ -201,37 +212,15 @@ if ($serverScript) {
     Write-Ok "配置为 IDA 原生模块运行模式 (-m ida_pro_mcp.idalib_supervisor)"
 }
 
-# ---------------------------------------------------------------- 5. 安全增量写入 mcp.json (UTF-8 No BOM + 保护已有配置)
-if (-not (Test-Path $McpJson)) {
-    # 如果不存在，从模板创建
-    $tpl = Join-Path $ToolDir 'mcp\mcp.json.template'
-    if (Test-Path $tpl) {
-        $content = Get-Content $tpl -Raw -Encoding UTF8
-        $content = $content.Replace('<SEEP_ROOT>', $Root.Replace('\', '/'))
-        [System.IO.File]::WriteAllText($McpJson, $content, (New-Object System.Text.UTF8Encoding $false))
-    }
-}
-
-if (Test-Path $McpJson) {
-    try {
-        $rawText = [System.IO.File]::ReadAllText($McpJson, [System.Text.Encoding]::UTF8)
-        # 去除可能存在的 BOM
-        # 必须用序数/字符比较：.NET 默认 StartsWith 的文化敏感比较会把 U+FEFF（BOM）
-        # 当作可忽略字符，导致无 BOM 文件也被误判为“以 BOM 开头”。
-        if ($rawText.Length -gt 0 -and [int]$rawText[0] -eq 0xFEFF) { $rawText = $rawText.Substring(1) }
-        $jsonObj = $rawText | ConvertFrom-Json
-    } catch {
-        Write-Warn "解析现有 mcp.json 出错，正在重新初始化..."
-        $jsonObj = [PSCustomObject]@{ mcpServers = [PSCustomObject]@{} }
-    }
-
-    if (-not $jsonObj.mcpServers) {
-        $jsonObj | Add-Member -NotePropertyName 'mcpServers' -NotePropertyValue ([PSCustomObject]@{}) -Force
-    }
-
+# ---------------------------------------------------------------- 5. 只传递可选服务默认值，原件由合并器和收据批次处理
+function Write-OptionalConfig {
+    # 上级使用 2>&1 时，PowerShell 5.1 会将 stderr 诊断视为错误。按退出码和 stdout 判定。
+    $OutputEncoding = [Text.UTF8Encoding]::new($false)
+    $configPython = if ($env:SEEP_PYTHON) { $env:SEEP_PYTHON } else { 'python' }
+    $merge = Join-Path $ScriptDir 'mcp-merge.py'
+    $receipt = Join-Path $ScriptDir 'install_receipt.py'
     $idaPyNorm = if ($idaPy) { $idaPy.Replace('\', '/') } else { "python" }
 
-    # 增量设置 ida 配置，不覆盖用户已有的其他 mcp 服务（如 x64dbg/playwright）
     $idaEntry = [PSCustomObject]@{
         command = $idaPyNorm
         args    = $serverArgs
@@ -243,14 +232,17 @@ if (Test-Path $McpJson) {
         requestTimeoutMs = 180000
     }
 
-    $jsonObj.mcpServers | Add-Member -NotePropertyName 'ida' -NotePropertyValue $idaEntry -Force
-
-    $jsonFinal = $jsonObj | ConvertTo-Json -Depth 10
-    # 强制以 UTF-8 No BOM 写入，杜绝 Node.js JSON.parse 崩溃
-    [System.IO.File]::WriteAllText($McpJson, $jsonFinal, (New-Object System.Text.UTF8Encoding $false))
-    Write-Ok "mcp.json 已增量更新（UTF-8 No BOM，保护已有配置）"
-    Write-Info "  IDA 安装根目录 = $found"
-    Write-Info "  IDA Python 路径 = $idaPyNorm"
+    $defaults = @{ mcpServers = @{ ida = $idaEntry } }
+    $json = ConvertTo-Json -InputObject $defaults -Depth 6 -Compress -ErrorAction Stop
+    $result = $json | & $configPython -IB -X utf8 $merge protect-pi $AgentDir
+    if ($LASTEXITCODE -ne 0 -or $result -isnot [string] -or $result -cne 'OK') {
+        throw 'mcp.json 配置预检失败，请核对现有配置。'
+    }
+    $result = $json | & $configPython -IB -X utf8 $receipt config --agent $AgentDir
+    if ($LASTEXITCODE -ne 0 -or $result -isnot [string] -or $result -cne 'OK') {
+        throw 'mcp.json 配置批次失败，请检查配置与安装收据。'
+    }
 }
 
-Write-Host "`n    提示：重启 Pi Agent 或 DSH 使 IDA MCP 立即生效！" -ForegroundColor Cyan
+Write-OptionalConfig
+Write-Ok 'mcp.json 已完成配置合并检查'

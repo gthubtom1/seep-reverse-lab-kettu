@@ -102,12 +102,13 @@ class UninstallCases:
     def test_real_receipt_snapshot_roundtrip(self):
         setup = Path(self.command[-1]).parent
         helper = shutil.copyfile(SETUP / 'install_receipt.py', setup / 'install_receipt.py')
+        shutil.copyfile(SETUP / 'mcp-merge.py', setup / 'mcp-merge.py')
         snap = shutil.copyfile(SETUP / 'pi-agent-snapshot.py', setup / 'pi-agent-snapshot.py')
         self.env.update(SEEP_AGENT_DIR=str(self.seep), PI_CODING_AGENT_DIR=str(self.pi))
 
-        def run(script, *args, code=0):
+        def run(script, *args, code=0, payload=b''):
             result = subprocess.run([sys.executable, '-IB', script, *args], cwd=self.caller,
-                                    env=self.env, capture_output=True, timeout=15)
+                                    env=self.env, capture_output=True, timeout=15, input=payload)
             self.assertEqual(result.returncode, code, result.stderr)
 
         source = self.prompts.parent
@@ -118,6 +119,8 @@ class UninstallCases:
         run(helper, *install)
         example.rename(example.with_name('second'))
         run(helper, *install)
+        run(helper, 'config', '--agent', self.seep,
+            payload=b'{"mcpServers":{"example":{"command":"inert"}},"packages":["npm:test"]}')
         folder = self.seep / 'skills/demo'
         self.assertFalse((folder / 'first').exists())
         (folder / 'local').write_bytes(b'user')
@@ -127,6 +130,8 @@ class UninstallCases:
         self.assertEqual(before, self.agents())
         self.invoke(self.yes)
         self.assertFalse((folder / 'second').exists())
+        self.assertEqual(json.loads((self.seep / 'mcp.json').read_bytes())['mcpServers'], {})
+        self.assertEqual(json.loads((self.seep / 'settings.json').read_bytes())['packages'], [])
         self.assertEqual((folder / 'local').read_bytes(), b'user')
         run(snap, 'snapshot', 'removed.json')
         run(snap, 'diff', 'before.json', 'removed.json', code=1)
@@ -237,6 +242,8 @@ class UninstallCases:
         self.check_calls("--keep-skills")
         self.invoke(self.yes, skills, prompts, "-Purge" if self.ps else "--purge")
         self.check_calls("--keep-skills", "--keep-prompts", apply=True)
+        self.invoke(self.dry, *(["-KeepMcp", "-KeepPackages"] if self.ps else ["--keep-mcp", "--keep-packages"]))
+        self.check_calls("--keep-mcp", "--keep-packages")
 
     def test_receipt_interactive_confirmation_and_empty_preview(self):
         self.setup_receipt()

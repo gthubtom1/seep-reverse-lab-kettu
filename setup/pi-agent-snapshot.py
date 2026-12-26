@@ -231,6 +231,18 @@ def read_receipt(root, role, rows):
     raw = bytearray()
     rows[RECEIPT] = fingerprint(path, raw)
     receipt = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=unique_object)
+    # v2 adds only opaque JSON item fingerprints. JSON files are already in TARGETS.
+    if isinstance(receipt, dict) and receipt.get("schema_version") == 2:
+        config = receipt.pop("config", None)
+        if (role != "pi" or type(receipt["schema_version"]) is not int or not isinstance(config, dict)
+                or not config or config.keys() - {"mcpServers", "packages"}):
+            raise SnapshotError("配置收据作用域无效")
+        for hashes in config.values():
+            if (not isinstance(hashes, list) or not hashes
+                    or not all(isinstance(h, str) and re.fullmatch('[0-9a-f]{64}', h) for h in hashes)
+                    or len(hashes) != len(set(hashes))):
+                raise SnapshotError("配置收据指纹无效")
+        receipt["schema_version"] = 1
     if (not isinstance(receipt, dict) or set(receipt) != {"schema_version", "scope", "root", "entries"}
             or type(receipt["schema_version"]) is not int or receipt["schema_version"] != 1
             or receipt["scope"] != role or receipt["root"] != root
