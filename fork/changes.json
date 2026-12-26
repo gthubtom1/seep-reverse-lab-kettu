@@ -15,7 +15,11 @@
         {"path": "setup/install-python.ps1", "kind": "file", "trigger": "解释器安装参数或依赖流程变化时复核说明"},
         {"path": "Tool/prompts/extensions", "kind": "tree", "trigger": "扩展入口变化时复核部署说明"}
       ],
-      "acceptance": ["python -B fork/check.py --local HEAD：清点路径及引入历史；另需逐项对照脚本默认参数及写入目标"],
+      "acceptance": [
+        "python -B fork/check.py --local HEAD：清点路径及引入历史；另需逐项对照脚本默认参数及写入目标",
+        "#18a 461337b46b21860e13e59635550662187aa632ca：逐字节核对 INSTALL-KETTU.md 与 setup/kettu-bot/README.md，交付时两者 Git blob 均为 1bbeb01d47347eb069dde2845879dae499b352fa。",
+        "对照 #05 84f9ca466e3545b9cd37a1a7a9802c3764262269 的安装入口及共享技能助手，复核默认目录、Python 3.11+ 预检、SkipDeps 降级、空服务清单、Pi 配置与登记文件、备份位置和摘要字段。以 python -IB setup/test_kettu_python_preflight.py -v 在两种 PowerShell 下回归模拟入口。"
+      ],
       "introduction": {"method": "first-add", "expected_commit": "2d9e044db4febc351e3a30f79a87e5db5e62a9d2"},
       "remove_when": "原作者提供等效 Kettu 说明并经人工验收后，逐文件移除"
     },
