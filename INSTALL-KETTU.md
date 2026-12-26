@@ -1,5 +1,7 @@
 # SEEP Reverse Lab — Kettu Bot（轻量版）
 
+> 当前是否已部署、如何从零重装、文档地图，先看 [fork/STATUS.md](fork/STATUS.md)。
+
 ## 先确认 Bot 和安装路线
 
 核对目标 Bot 身份和智能体，再到安装时选定的 `-StateRoot` 下查 `<StateRoot>/state/install-summary.json`，`route` 应为 `kettu-bot-upstream-minimal`。默认根为 `%LOCALAPPDATA%\Seep\KettuBot\upstream-route`，缺少该环境变量时用 `%USERPROFILE%\.seep-kettu-upstream-route`。

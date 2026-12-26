@@ -1693,6 +1693,24 @@
         "method": "first-add"
       },
       "remove_when": "Kettu 自身提供角色同步接口，或角色改为安装器内的受管文件时。"
+    },
+    {
+      "id": "FORK-STATUS",
+      "purpose": "新会话的唯一入口：当前状态（是否已部署）、两条重装路线、验收命令、需求边界、文档地图、未测项与清理记录，避免旧文档把人带偏。",
+      "owner": "fork 维护者",
+      "paths": [
+        "fork/STATUS.md"
+      ],
+      "upstream_dependencies": [],
+      "acceptance": [
+        "内容与仓库事实一致：main/标签、accept.py 退出码、台账编号数、本机是否已部署。",
+        "文档地图区分“本 fork 现状”与“上游资料”，历史记录文档均加指针。",
+        "状态变化（安装/卸载/换机）后同步更新本文与 V11-DELIVERY 的当前状态提示。"
+      ],
+      "introduction": {
+        "method": "first-add"
+      },
+      "remove_when": "项目归档，或改由 README 顶部的状态段承载时。"
     }
   ]
 }
