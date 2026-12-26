@@ -102,8 +102,8 @@
       "owner": "fork 维护者",
       "paths": ["fork/README.md"],
       "upstream_dependencies": [],
-      "acceptance": ["python -B -m unittest discover -s fork/tests -v；文档命令与 CLI 参数一致"],
-      "introduction": {"method": "first-add"},
+      "acceptance": ["python -B -m unittest discover -s fork/tests -v；核对文档命令与 CLI 参数。22 个新增与 11 个 ID 对应 01 单独引入时的清单"],
+      "introduction": {"method": "first-add", "expected_commit": "eecd523c330dcac1da7d0732f6e9c50964319d4b"},
       "remove_when": "fork 退役或由验收过的等效维护文档替代"
     },
     {
@@ -113,7 +113,7 @@
       "paths": ["fork/changes.json"],
       "upstream_dependencies": [],
       "acceptance": ["python -B fork/check.py --local HEAD；临时 Git 夹具回归"],
-      "introduction": {"method": "first-add"},
+      "introduction": {"method": "first-add", "expected_commit": "eecd523c330dcac1da7d0732f6e9c50964319d4b"},
       "remove_when": "全部差异退役且无需继续维护 fork"
     },
     {
@@ -122,8 +122,8 @@
       "owner": "fork 维护者",
       "paths": ["fork/check.py"],
       "upstream_dependencies": [],
-      "acceptance": ["python -B -m unittest discover -s fork/tests -v"],
-      "introduction": {"method": "first-add"},
+      "acceptance": ["python -B -m unittest discover -s fork/tests -v（9 项）", "python -B fork/check.py --local HEAD --json。无上游目标时预期 inventory_only、退出 10，核对无重复、漏登和缺失路径"],
+      "introduction": {"method": "first-add", "expected_commit": "eecd523c330dcac1da7d0732f6e9c50964319d4b"},
       "remove_when": "由同样只读且通过夹具验收的检查器替代"
     },
     {
@@ -133,7 +133,7 @@
       "paths": ["fork/tests/test_check.py"],
       "upstream_dependencies": [],
       "acceptance": ["python -B -m unittest discover -s fork/tests -v"],
-      "introduction": {"method": "first-add"},
+      "introduction": {"method": "first-add", "expected_commit": "eecd523c330dcac1da7d0732f6e9c50964319d4b"},
       "remove_when": "检查器退役，或夹具由等效测试替代"
     },
     {
@@ -142,8 +142,8 @@
       "owner": "fork 维护者",
       "paths": ["fork/history/HANDOFF.template.md"],
       "upstream_dependencies": [],
-      "acceptance": ["清点模板；人工填写时核对 B/F/U/R、未测项与回退"],
-      "introduction": {"method": "first-add"},
+      "acceptance": ["清点模板，人工填写时核对 B/F/U/R、接单端记录、未测项与回退"],
+      "introduction": {"method": "first-add", "expected_commit": "eecd523c330dcac1da7d0732f6e9c50964319d4b"},
       "remove_when": "同等可追溯的交接记录模板通过验收后替换"
     }
   ]
