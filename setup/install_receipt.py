@@ -597,7 +597,11 @@ def plan_config(batch, root, groups, source=None, interpreter=None, template_pat
     config = runpy.run_path(str(Path(__file__).with_name('mcp-merge.py')))
     if interpreter is None:
         defaults = config['parse_config'](sys.stdin.buffer.read().decode('utf-8-sig'), template=True)
-        for path, old, data in config['plan_pi_files'](root, defaults):
+        baseline = os.environ.get('SEEP_MCP_BASELINE')
+        previous = None
+        if baseline and Path(baseline).is_file():
+            previous = config['load_template'](baseline, {})
+        for path, old, data in config['plan_pi_files'](root, defaults, previous=previous):
             batch.add_config(root, path, old, data, groups, config['parse_object'])
         return
     # The Bash route manages only the entries selected by the original CLI.

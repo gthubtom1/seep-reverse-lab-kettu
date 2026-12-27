@@ -55,6 +55,8 @@ if ([string]::IsNullOrWhiteSpace($StateRoot)) {
 }
 $StateRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($StateRoot)
 $StateDir = Join-Path $StateRoot 'state'
+# 上一次安装写入 Pi 的默认值：用于允许升级“我们自己的旧条目”，同时仍拒绝改动用户条目。
+$env:SEEP_MCP_BASELINE = Join-Path $StateDir 'pi-mcp-baseline.json'
 
 foreach ($required in @(
         (Join-Path $PromptDir 'SYSTEM.md'),
@@ -620,7 +622,20 @@ if ((Test-Path -LiteralPath $smoke) -and $script:KettuMcpReady) {
         }
     }
     if ($smokeRows.Count) {
-        [IO.File]::WriteAllText((Join-Path $StateDir 'mcp-smoke.json'), (ConvertTo-Json -InputObject $smokeRows -Depth 4), (New-Object Text.UTF8Encoding $false))
+        try {
+        $piDoc = if (Test-Path -LiteralPath (Join-Path $AgentDir 'mcp.json')) {
+            [IO.File]::ReadAllText((Join-Path $AgentDir 'mcp.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json
+        }
+        if ($piDoc -and $piDoc.mcpServers) {
+            $managed = @{}
+            foreach ($n in @('seep','seep-js-reverse','seep-playwright','seep-ida','ghidra','x64dbg')) {
+                if ($piDoc.mcpServers.PSObject.Properties.Name -contains $n) { $managed[$n] = $piDoc.mcpServers.$n }
+            }
+            [IO.File]::WriteAllText($env:SEEP_MCP_BASELINE, (ConvertTo-Json -InputObject @{ mcpServers = $managed } -Depth 10),
+                (New-Object Text.UTF8Encoding $false))
+        }
+    } catch { Write-Warn "基线写入失败：$($_.Exception.Message)" }
+    [IO.File]::WriteAllText((Join-Path $StateDir 'mcp-smoke.json'), (ConvertTo-Json -InputObject $smokeRows -Depth 4), (New-Object Text.UTF8Encoding $false))
         if (@($smokeRows | Where-Object { $_.exit -ne 0 }).Count) {
             Write-Warn '有套件冒烟失败：见 state/mcp-smoke.json；Pi 侧仍可用，但 Kettu 注册前请先修好。'
         }

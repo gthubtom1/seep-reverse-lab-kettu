@@ -304,7 +304,7 @@ def merge_packages(settings, defaults, *, agent=None, diagnostics=None):
     return {**settings, "packages": packages + missing} if missing else settings
 
 
-def plan_pi_files(agent: Path, defaults: dict, *, diagnostics=None):
+def plan_pi_files(agent: Path, defaults: dict, *, diagnostics=None, previous=None):
     """PowerShell 只提供安装默认值。已有的用户数据始终由严格 JSON 解析器读取。"""
     changes = []
     for key, filename in (("mcpServers", "mcp.json"), ("packages", "settings.json")):
@@ -316,7 +316,8 @@ def plan_pi_files(agent: Path, defaults: dict, *, diagnostics=None):
         if key == "mcpServers":
             current = parse_config(raw)
             names = tuple(n for n in defaults[key] if n not in ADD_IF_ABSENT)
-            updated, _ = merge(current, defaults, None, managed=names, diagnostics=diagnostics)
+            updated, _ = merge(current, defaults, None, previous=previous,
+                               managed=names, diagnostics=diagnostics)
         else:
             current = parse_object(raw)
             if any(k.casefold() == key and k != key for k in current):
@@ -353,11 +354,17 @@ def protect_pi(argv) -> int:
     parser = argparse.ArgumentParser(description="校验 Pi 配置；指定本次备份目录后才写入")
     parser.add_argument("agent", type=Path)
     parser.add_argument("--backup-dir", type=Path)
+    parser.add_argument("--baseline", type=Path,
+                        help="上一次安装写入的默认值；用于核验“我们自己的旧条目”允许升级")
     args = parser.parse_args(argv)
     try:
         defaults = parse_config(sys.stdin.buffer.read().decode("utf-8-sig"), template=True)
+        baseline = args.baseline
+        if baseline is None and os.environ.get('SEEP_MCP_BASELINE'):
+            baseline = Path(os.environ['SEEP_MCP_BASELINE'])
+        previous = load_template(baseline, {}) if baseline and baseline.is_file() else None
         diagnostics = []
-        changes = plan_pi_files(args.agent, defaults, diagnostics=diagnostics)
+        changes = plan_pi_files(args.agent, defaults, diagnostics=diagnostics, previous=previous)
         for message in diagnostics:
             print(f"[WARN] {message}", file=sys.stderr)
         if args.backup_dir is not None:
