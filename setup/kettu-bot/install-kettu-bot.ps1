@@ -406,6 +406,27 @@ function Get-KettuMcpServices {
         }
     }
 
+    # 可选 MCP 套件（setup/mcp-kit.json）：探测命中就并入同一份 $services，
+    # Pi 的 mcp.json 与 Kettu 的 add 文件因此自动同源。
+    $kitPath = Join-Path $Repo 'setup/mcp-kit.json'
+    if (Test-Path -LiteralPath $kitPath) {
+        $kit = [IO.File]::ReadAllText($kitPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
+        foreach ($entry in $kit.entries) {
+            if (-not $entry.available) { Write-Info "套件 $($entry.id)：未启用"; continue }
+            $hit = $false
+            foreach ($pattern in $entry.detect) {
+                $value = ($pattern -replace '\{tools\}', $env:SEEP_TOOLS_DIR)
+                if (Test-Path -LiteralPath $value) { $hit = $true; break }
+            }
+            if (-not $hit) { Write-Info "套件 $($entry.id)：本机未检测到对应软件，跳过"; continue }
+            if (-not $script:KettuMcpReady) { Write-Info "套件 $($entry.id)：Python 不可用，跳过"; continue }
+            $argsList = @()
+            foreach ($a in $entry.args) { $argsList += (Join-Path $Repo $a) }
+            $services[$entry.id] = [ordered]@{ command = $script:KettuPython; args = $argsList }
+            Write-Ok "套件 $($entry.id)：已并入服务清单"
+        }
+    }
+
     return $services
 }
 
@@ -546,6 +567,17 @@ Write-Host "MCP 登记配置:   $addMcpPath"
 Write-Host "后续清单:       $nextPath"
 Write-Host "安装摘要:       $summaryPath"
 
+# 套件项冒烟：真的发一次 initialize，确认“能起 + 能回应”，不是只看文件在不在。
+$smoke = Join-Path $Repo 'Tool/scripts/mcp_smoke.py'
+if ((Test-Path -LiteralPath $smoke) -and $script:KettuMcpReady) {
+    foreach ($id in @('ghidra', 'x64dbg')) {
+        if ($services.Contains($id)) {
+            $cmd = @($services[$id].command) + @($services[$id].args)
+            & $script:KettuPython -I -B $smoke --name $id -- @cmd 2>&1 | ForEach-Object { Write-Host "   $_" }
+        }
+    }
+}
+
 # 固定外部工具目录：所有手工安装的 CLI 都往这里放，换机时只需登记同一目录。
 if (-not $env:SEEP_TOOLS_DIR -or [string]::IsNullOrWhiteSpace($env:SEEP_TOOLS_DIR)) {
     $defaultTools = if ($env:OS -eq 'Windows_NT') { 'D:/Tools' } else { (Join-Path $HOME 'tools') }
@@ -578,16 +610,10 @@ if ($AutoInstallTools -and (Test-Path -LiteralPath $ensureScript)) {
     Write-Warn '未找到 setup/ensure-tools.py，跳过自动安装'
 }
 
-# 可选 MCP 套件状态（setup/mcp-kit.json）；当前两项还缺标准包，只报状态不注册
-$kitPath = Join-Path $Repo 'setup/mcp-kit.json'
-if (Test-Path -LiteralPath $kitPath) {
-    Write-Step '可选 MCP 套件状态'
-    $kit = [IO.File]::ReadAllText($kitPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
-    foreach ($entry in $kit.entries) {
-        if ($entry.available) {
-            Write-Ok "$($entry.id)：已就绪（按模板注册）"
-        } else {
-            Write-Info "$($entry.id)：未启用（需要 $($entry.requires_package)）"
-        }
-    }
+# Kettu 库的注册只能由 MCP 工具完成（安装器没有 API）：这里只列出需要注册的条目。
+if ($mcpNames.Count -gt 0) {
+    Write-Step "Kettu 库待注册服务（$($mcpNames.Count) 项）"
+    Write-Info ("  " + ($mcpNames -join '、'))
+    Write-Info "  在 Kettu 会话里让智能体按 state/kettu-mcp-add.json 逐项 add_mcp_server；"
+    Write-Info "  Pi 侧无需注册（已写入 $AgentDir\mcp.json）。"
 }

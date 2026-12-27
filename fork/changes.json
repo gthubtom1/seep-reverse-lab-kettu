@@ -1889,6 +1889,31 @@
         "method": "first-add"
       },
       "remove_when": "宿主支持启动等待，或改为纯 CLI 调用时。"
+    },
+    {
+      "id": "MCP-KIT-AUTO",
+      "purpose": "安装器读取 mcp-kit.json：探测到 Ghidra/x64dbg 就把代理并入 $services，Pi mcp.json 与 Kettu add 文件同源；结尾对套件项发一次 initialize 冒烟；并列出 Kettu 库待注册条目。",
+      "owner": "fork 维护者",
+      "paths": [
+        "setup/mcp-kit.json",
+        "Tool/scripts/mcp_smoke.py"
+      ],
+      "upstream_dependencies": [
+        {
+          "path": "setup/tool-registry.json",
+          "kind": "file",
+          "trigger": "探测路径变化时复核"
+        }
+      ],
+      "acceptance": [
+        "安装器输出包含 6 个服务（seep 4 + ghidra + x64dbg），Pi mcp.json 与 kettu-mcp-add.json 一致。",
+        "mcp_smoke.py 对 ghidra/x64dbg 各返回 OK（真实 initialize）。",
+        "Kettu 库注册说明列出待注册条目（安装器无 API）。"
+      ],
+      "introduction": {
+        "method": "first-add"
+      },
+      "remove_when": "Kettu 支持安装器直接注册 MCP 时。"
     }
   ]
 }

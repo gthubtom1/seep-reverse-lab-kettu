@@ -1,39 +1,26 @@
 {
   "$comment": [
-    "可选 MCP 套件：只有「软件本身 + 桥/服务器包」都在本机时才注册。",
-    "机制：安装器读取本文件 → 逐项探测 needs（工具路径/命令）→ 命中则把 template 里的占位符替换成实际路径 → 追加进 $services → Pi 与 Kettu 同源注册。",
-    "未命中就跳过，并把原因写进安装摘要的 skipped_reasons，不假装可用。",
-    "available=false 表示当前还没有标准包可以随仓库分发；补上包之后把它改成 true 即可生效。"
+    "可选 MCP 套件：安装器读到 available=true 且 detect 命中的项，就把它拼进 $services，",
+    "从而同时写入 Pi 的 mcp.json 与 Kettu 的 kettu-mcp-add.json（与内置 4 组完全同一套逻辑）。",
+    "Kettu 库本身只能由 MCP 工具注册（安装器没有 API），见 kettu-next-steps.md 的注册命令。"
   ],
-  "version": 1,
+  "version": 2,
   "entries": [
     {
-      "id": "ghidra-mcp",
-      "available": false,
-      "purpose": "免费反编译（无 IDA 授权时的主力）：list_functions / decompile_function / xrefs",
-      "needs": ["ghidra"],
-      "requires_package": "pyghidra-mcp 或 ghidralens（Marketplace 可装）",
-      "template": {
-        "command": "<SEEP_PYTHON>",
-        "args": ["-m", "pyghidra_mcp"],
-        "transport": "stdio"
-      },
-      "smoke": ["list_functions"],
-      "note": "先装 Ghidra 到 SEEP_TOOLS_DIR；再装 pyghidra-mcp 包，然后把 available 改 true。"
+      "id": "ghidra",
+      "available": true,
+      "detect": ["{tools}/ghidra", "{tools}/Ghidra", "D:/Tools/Ghidra"],
+      "args": ["Tool/scripts/ghidra_mcp_proxy.py"],
+      "smoke": "initialize",
+      "note": "常驻 HTTP + stdio 代理；目标见 D:/Tools/ghidra_target.txt"
     },
     {
-      "id": "x64dbg-mcp",
-      "available": false,
-      "purpose": "Windows 动态调试：断点、单步、内存搜索、补丁验证",
-      "needs": ["x64dbg"],
-      "requires_package": "x64dbg 桥插件 + 对应 MCP server（需随套件分发）",
-      "template": {
-        "command": "<X64DBG_DIR>/x64dbg.exe",
-        "args": ["-a"],
-        "transport": "stdio"
-      },
-      "smoke": ["list_modules"],
-      "note": "x64dbg 本身没有 MCP；需要桥插件和 server。没有包之前，用 agent-desktop 操作 GUI 兜底。"
+      "id": "x64dbg",
+      "available": true,
+      "detect": ["{tools}/x64dbg", "D:/Tools/x64dbg"],
+      "args": ["Tool/scripts/x64dbg_mcp_proxy.py"],
+      "smoke": "initialize",
+      "note": "stdio 代理读本地 token 并自动拉起调试器"
     }
   ]
 }
