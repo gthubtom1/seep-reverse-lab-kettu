@@ -42,6 +42,7 @@ cd <部署仓路径>
 $env:SEEP_TOOLS_DIR = '<你的工具目录>'   # 例：D:\Tools；不设则 Windows 默认 D:/Tools
 ```
 
+- 安装器把该目录写入部署仓 `.seep-tools-dir`（不进 Git），MCP 启动时读它；不写用户环境变量。
 - Ghidra、x64dbg、IDA 放在这个目录下（或任意位置，安装器会探测 IDA，Ghidra/x64dbg 按 `{tools}` 探测）。
 - 免费工具补装：`python -I setup/ensure-tools.py --missing --apply`（装完不会自动扫库存，避免噪声）。
 - 登记库存：`python -I <agent>/seep-inventory/tool_inventory.py --data-root <agent> scan <工具目录>`
