@@ -1764,6 +1764,37 @@
         "method": "first-change"
       },
       "remove_when": "外部工具改为完全由宿主托管，或注册表被上游统一维护时。"
+    },
+    {
+      "id": "TOOL-ENSURE",
+      "purpose": "把“缺件清单”变成可执行闭环：ensure-tools 按白名单来源装免费工具（winget/npm/pip/dotnet/github-release）到 SEEP_TOOLS_DIR 并登记库存；mcp-kit 声明可选 MCP 套件的探测与模板；jsdeobf 固化 JS 反混淆工序。",
+      "owner": "fork 维护者",
+      "paths": [
+        "setup/ensure-tools.py",
+        "setup/mcp-kit.json",
+        "Tool/scripts/jsdeobf.py"
+      ],
+      "upstream_dependencies": [
+        {
+          "path": "setup/tool-registry.json",
+          "kind": "file",
+          "trigger": "注册表字段或来源白名单变化时复核"
+        },
+        {
+          "path": "Tool/scripts/tool_inventory.py",
+          "kind": "file",
+          "trigger": "库存扫描接口变化时复核登记逻辑"
+        }
+      ],
+      "acceptance": [
+        "python -I -B setup/ensure-tools.py --missing 默认只打印计划，不写盘。",
+        "--apply 装成功的项能被 check-requirements 解析为 READY，并触发一次 tool_inventory scan。",
+        "mcp-kit 条目 available=false 时安装器只报状态，不注册服务。"
+      ],
+      "introduction": {
+        "method": "first-add"
+      },
+      "remove_when": "工具安装改为宿主统一托管，或 MCP 套件由上游提供时。"
     }
   ]
 }

@@ -1,0 +1,39 @@
+{
+  "$comment": [
+    "可选 MCP 套件：只有「软件本身 + 桥/服务器包」都在本机时才注册。",
+    "机制：安装器读取本文件 → 逐项探测 needs（工具路径/命令）→ 命中则把 template 里的占位符替换成实际路径 → 追加进 $services → Pi 与 Kettu 同源注册。",
+    "未命中就跳过，并把原因写进安装摘要的 skipped_reasons，不假装可用。",
+    "available=false 表示当前还没有标准包可以随仓库分发；补上包之后把它改成 true 即可生效。"
+  ],
+  "version": 1,
+  "entries": [
+    {
+      "id": "ghidra-mcp",
+      "available": false,
+      "purpose": "免费反编译（无 IDA 授权时的主力）：list_functions / decompile_function / xrefs",
+      "needs": ["ghidra"],
+      "requires_package": "pyghidra-mcp 或 ghidralens（Marketplace 可装）",
+      "template": {
+        "command": "<SEEP_PYTHON>",
+        "args": ["-m", "pyghidra_mcp"],
+        "transport": "stdio"
+      },
+      "smoke": ["list_functions"],
+      "note": "先装 Ghidra 到 SEEP_TOOLS_DIR；再装 pyghidra-mcp 包，然后把 available 改 true。"
+    },
+    {
+      "id": "x64dbg-mcp",
+      "available": false,
+      "purpose": "Windows 动态调试：断点、单步、内存搜索、补丁验证",
+      "needs": ["x64dbg"],
+      "requires_package": "x64dbg 桥插件 + 对应 MCP server（需随套件分发）",
+      "template": {
+        "command": "<X64DBG_DIR>/x64dbg.exe",
+        "args": ["-a"],
+        "transport": "stdio"
+      },
+      "smoke": ["list_modules"],
+      "note": "x64dbg 本身没有 MCP；需要桥插件和 server。没有包之前，用 agent-desktop 操作 GUI 兜底。"
+    }
+  ]
+}

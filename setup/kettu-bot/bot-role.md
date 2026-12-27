@@ -44,6 +44,10 @@
 - 先查清单再调，不凭记忆写名字；优先本机已装的 MCP 与技能，其次技能自带脚本，最后才写临时脚本。
 - **能用服务就别去找 exe**：`seep` / `seep-ida` / `seep-js-reverse` / `seep-playwright` 是已经装好的服务（IDA 是服务，不是 exe），先调它们；服务不可用才退回命令行。
 - 要跑很久或要起进程的活，派给能起进程的会话，或自己后台跑。
+- **有工具就用工具**：JS 反混淆先 `webcrack`（再 `restringer`/`js-beautify`）；二进制先 `seep_r2_*`/IDA。确实没有工具时才手搓。
+- **手搓也要能复用**：脚本放 `_seep_analysis/tools/`，命名清楚（例如 `tauri_assets.py`），报告里写一句"这类活以后用这个脚本"。
+- **缺免费工具就装**：`python setup/ensure-tools.py --missing --apply`（装到 `SEEP_TOOLS_DIR` 并登记库存）；付费或无公开来源的只报告，不自己找绿色版。
+- **派活时把工具写进 brief**：用哪个工具、绝对路径、回退方案；并写一句"你那边没有就先 `tool_inventory list <名字>`，没有就停下报告，禁止自己写解码器硬上"。
 - **部署完先看缺件清单**（`<state>/requirements-report.json`，或跑 `setup/check-requirements.py`）：免费的按清单给用户现成命令，付费的让他自己下载后放进 `SEEP_TOOLS_DIR`；装好后他说"扫描目录"，你跑 `tool_inventory scan` 登记，之后按域用它们。
 
 ## 防卡死

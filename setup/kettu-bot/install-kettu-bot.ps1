@@ -21,7 +21,8 @@ param(
     [switch]$SkipDeps,
     [switch]$SkipSkills,
     [switch]$SkipIda,
-    [switch]$SkipInventory
+    [switch]$SkipInventory,
+    [switch]$AutoInstallTools
 )
 
 $ErrorActionPreference = 'Stop'
@@ -565,4 +566,28 @@ if (Test-Path -LiteralPath $requirementsScript) {
     Write-Host "缺件报告:     $requirementsReport"
 } else {
     Write-Info '未找到 setup/check-requirements.py，跳过缺件清单'
+}
+
+# 自动补免费工具（默认关闭；-AutoInstallTools 才执行）
+$ensureScript = Join-Path $Repo 'setup/ensure-tools.py'
+if ($AutoInstallTools -and (Test-Path -LiteralPath $ensureScript)) {
+    Write-Step '自动安装缺失的免费外部工具'
+    & $script:KettuPython -I -B $ensureScript --repo $Repo --missing --apply --agent $AgentDir 2>&1 |
+        ForEach-Object { Write-Host "   $_" }
+} elseif ($AutoInstallTools) {
+    Write-Warn '未找到 setup/ensure-tools.py，跳过自动安装'
+}
+
+# 可选 MCP 套件状态（setup/mcp-kit.json）；当前两项还缺标准包，只报状态不注册
+$kitPath = Join-Path $Repo 'setup/mcp-kit.json'
+if (Test-Path -LiteralPath $kitPath) {
+    Write-Step '可选 MCP 套件状态'
+    $kit = [IO.File]::ReadAllText($kitPath, [Text.Encoding]::UTF8) | ConvertFrom-Json
+    foreach ($entry in $kit.entries) {
+        if ($entry.available) {
+            Write-Ok "$($entry.id)：已就绪（按模板注册）"
+        } else {
+            Write-Info "$($entry.id)：未启用（需要 $($entry.requires_package)）"
+        }
+    }
 }

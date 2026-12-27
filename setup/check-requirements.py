@@ -21,6 +21,7 @@ import argparse
 import json
 import os
 import shutil
+import subprocess
 import sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -69,6 +70,16 @@ def resolve(tool, tools_dir):
                 found = shutil.which(name)
                 if found:
                     return found, 'path'
+    # python-import 型工具没有可执行文件：用解释器导入一次再判定。
+    verify = tool.get('verify') or {}
+    if verify.get('kind') == 'python-import' and verify.get('arg'):
+        try:
+            code = subprocess.run([sys.executable, '-c', 'import ' + verify['arg']],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20).returncode
+        except (OSError, subprocess.SubprocessError):
+            code = 1
+        if code == 0:
+            return sys.executable, 'python-import'
     return None, None
 
 

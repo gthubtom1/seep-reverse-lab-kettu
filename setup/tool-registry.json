@@ -65,6 +65,9 @@
         "bundled",
         "path",
         "cache"
+      ],
+      "tags": [
+        "runtime"
       ]
     },
     {
@@ -83,7 +86,10 @@
         "timeout": 8
       },
       "expect": "v18+",
-      "fix": "安装 Node.js LTS（https://nodejs.org）后重开终端"
+      "fix": "安装 Node.js LTS（https://nodejs.org）后重开终端",
+      "tags": [
+        "runtime"
+      ]
     },
     {
       "id": "java",
@@ -101,7 +107,10 @@
         "timeout": 8
       },
       "expect": "JRE 8+",
-      "fix": "安装 JRE/JDK 8+ 并加入 PATH"
+      "fix": "安装 JRE/JDK 8+ 并加入 PATH",
+      "tags": [
+        "runtime"
+      ]
     },
     {
       "id": "jadx",
@@ -122,7 +131,10 @@
         "timeout": 25
       },
       "expect": "jadx 1.5.x",
-      "fix": "仓库自带缺失请重新拉取仓库（Tool/mcp/Tool/safe/jadx）"
+      "fix": "仓库自带缺失请重新拉取仓库（Tool/mcp/Tool/safe/jadx）",
+      "tags": [
+        "android"
+      ]
     },
     {
       "id": "apktool",
@@ -142,7 +154,10 @@
         "timeout": 20
       },
       "expect": "apktool 3.x",
-      "fix": "仓库自带缺失请重新拉取仓库（Tool/mcp/Tool/safe/apktool）"
+      "fix": "仓库自带缺失请重新拉取仓库（Tool/mcp/Tool/safe/apktool）",
+      "tags": [
+        "android"
+      ]
     },
     {
       "id": "radare2",
@@ -166,7 +181,10 @@
         "timeout": 10
       },
       "expect": "r2 5.x+",
-      "fix": "仓库自带缺失请重新拉取仓库（Tool/mcp/Tool/safe/radare2）"
+      "fix": "仓库自带缺失请重新拉取仓库（Tool/mcp/Tool/safe/radare2）",
+      "tags": [
+        "binary"
+      ]
     },
     {
       "id": "rabin2",
@@ -251,7 +269,10 @@
         "timeout": 20
       },
       "expect": "ida.exe + ida_pro_mcp 均可就绪",
-      "fix": "powershell -File setup\\install-ida.ps1 -IdaRoot <你的 IDA 目录>"
+      "fix": "powershell -File setup\\install-ida.ps1 -IdaRoot <你的 IDA 目录>",
+      "tags": [
+        "binary"
+      ]
     },
     {
       "id": "ffmpeg",
@@ -323,7 +344,11 @@
         "timeout": 15
       },
       "expect": "frida 16+",
-      "fix": "powershell -File setup\\install-capabilities.ps1 -Only android"
+      "fix": "powershell -File setup\\install-capabilities.ps1 -Only android",
+      "tags": [
+        "android",
+        "dynamic"
+      ]
     },
     {
       "id": "objection",
@@ -495,7 +520,10 @@
         "kind": "exists"
       },
       "expect": "安卓真机/模拟器调试（platform-tools）",
-      "fix": "winget install Google.PlatformTools"
+      "fix": "winget install Google.PlatformTools",
+      "tags": [
+        "android"
+      ]
     },
     {
       "id": "ghidra",
@@ -520,7 +548,11 @@
         "kind": "exists"
       },
       "expect": "免费反编译器（无 IDA 授权时的主力）",
-      "fix": "解压到 <toolsDir>/ghidra（体积约 1 GB）"
+      "fix": "解压到 <toolsDir>/ghidra（体积约 1 GB）",
+      "tags": [
+        "binary",
+        "windows"
+      ]
     },
     {
       "id": "x64dbg",
@@ -544,7 +576,11 @@
         "kind": "exists"
       },
       "expect": "Windows 动态调试/内存补丁验证",
-      "fix": "解压到 <toolsDir>/x64dbg"
+      "fix": "解压到 <toolsDir>/x64dbg",
+      "tags": [
+        "windows",
+        "dynamic"
+      ]
     },
     {
       "id": "ilspycmd",
@@ -565,7 +601,10 @@
         "kind": "exists"
       },
       "expect": ".NET 反编译命令行（dnSpy 的 MIT 替代）",
-      "fix": "dotnet tool install -g ilspycmd"
+      "fix": "dotnet tool install -g ilspycmd",
+      "tags": [
+        "dotnet"
+      ]
     },
     {
       "id": "binwalk",
@@ -586,7 +625,10 @@
         "kind": "exists"
       },
       "expect": "固件/镜像拆包",
-      "fix": "pip install binwalk"
+      "fix": "pip install binwalk",
+      "tags": [
+        "firmware"
+      ]
     },
     {
       "id": "mitmdump",
@@ -608,7 +650,10 @@
         "kind": "exists"
       },
       "expect": "HTTP 代理抓包（仅对无 pinning/无代理检测的目标有用）",
-      "fix": "pip install mitmproxy"
+      "fix": "pip install mitmproxy",
+      "tags": [
+        "web"
+      ]
     },
     {
       "id": "burp",
@@ -628,7 +673,11 @@
         "kind": "exists"
       },
       "expect": "Burp Suite（授权型 HTTP 拦截/重放）",
-      "fix": "付费授权；放到 <toolsDir>/BurpSuitePro"
+      "fix": "付费授权；放到 <toolsDir>/BurpSuitePro",
+      "tags": [
+        "web",
+        "paid"
+      ]
     },
     {
       "id": "pe-bear",
@@ -648,7 +697,10 @@
         "kind": "exists"
       },
       "expect": "PE 结构与区段查看（GUI）",
-      "fix": "解压到 <toolsDir>/PE-bear"
+      "fix": "解压到 <toolsDir>/PE-bear",
+      "tags": [
+        "binary"
+      ]
     },
     {
       "id": "die",
@@ -668,7 +720,10 @@
         "kind": "exists"
       },
       "expect": "Detect It Easy 查壳/编译器指纹",
-      "fix": "解压到 <toolsDir>/DIE"
+      "fix": "解压到 <toolsDir>/DIE",
+      "tags": [
+        "binary"
+      ]
     },
     {
       "id": "imhex",
@@ -688,7 +743,10 @@
         "kind": "exists"
       },
       "expect": "十六进制编辑器（GUI）",
-      "fix": "解压到 <toolsDir>/ImHex"
+      "fix": "解压到 <toolsDir>/ImHex",
+      "tags": [
+        "binary"
+      ]
     },
     {
       "id": "npcap",
@@ -708,7 +766,223 @@
         "kind": "exists"
       },
       "expect": "抓包驱动（Fiddler/Wireshark 依赖）",
-      "fix": "安装系统驱动"
+      "fix": "安装系统驱动",
+      "tags": [
+        "web"
+      ]
+    },
+    {
+      "id": "webcrack",
+      "kind": "optional",
+      "license": "free",
+      "tags": [
+        "js",
+        "web"
+      ],
+      "purpose": "JS 反混淆：解 obfuscator.io / webpack 打包，一键还原整包",
+      "install": {
+        "how": "npm",
+        "pkg": "webcrack",
+        "cmd": "npm install -g webcrack"
+      },
+      "path_names": [
+        "webcrack"
+      ],
+      "verify": {
+        "kind": "exists"
+      },
+      "expect": "JS 反混淆：解 obfuscator.io / webpack 打包，一键还原整包",
+      "fix": "npm install -g webcrack",
+      "candidates": [
+        "{env:SEEP_TOOLS_DIR}/Node/webcrack.cmd",
+        "{env:SEEP_TOOLS_DIR}/Node/webcrack"
+      ]
+    },
+    {
+      "id": "deobfuscator",
+      "kind": "optional",
+      "license": "free",
+      "tags": [
+        "js",
+        "web"
+      ],
+      "purpose": "JS 反混淆：字符串数组/死代码/代理函数还原（命令行）",
+      "install": {
+        "how": "npm",
+        "pkg": "deobfuscator",
+        "cmd": "npm install -g deobfuscator"
+      },
+      "path_names": [
+        "synchrony"
+      ],
+      "verify": {
+        "kind": "exists"
+      },
+      "expect": "JS 反混淆：字符串数组/死代码/代理函数还原（命令行）",
+      "fix": "npm install -g deobfuscator（命令名为 synchrony）",
+      "candidates": [
+        "{env:SEEP_TOOLS_DIR}/Node/synchrony.cmd",
+        "{env:SEEP_TOOLS_DIR}/Node/synchrony"
+      ]
+    },
+    {
+      "id": "restringer",
+      "kind": "optional",
+      "license": "free",
+      "tags": [
+        "js",
+        "web"
+      ],
+      "purpose": "JS 反混淆：Node VM 沙箱执行求值，吃动态索引与自校验",
+      "install": {
+        "how": "npm",
+        "pkg": "restringer",
+        "cmd": "npm install -g restringer"
+      },
+      "path_names": [
+        "restringer"
+      ],
+      "verify": {
+        "kind": "exists"
+      },
+      "expect": "JS 反混淆：Node VM 沙箱执行求值，吃动态索引与自校验",
+      "fix": "npm install -g restringer",
+      "candidates": [
+        "{env:SEEP_TOOLS_DIR}/Node/restringer.cmd",
+        "{env:SEEP_TOOLS_DIR}/Node/restringer"
+      ]
+    },
+    {
+      "id": "js-beautify",
+      "kind": "optional",
+      "license": "free",
+      "tags": [
+        "js",
+        "web"
+      ],
+      "purpose": "JS 格式化：反混淆前先美化",
+      "install": {
+        "how": "npm",
+        "pkg": "js-beautify",
+        "cmd": "npm install -g js-beautify"
+      },
+      "path_names": [
+        "js-beautify"
+      ],
+      "verify": {
+        "kind": "exists"
+      },
+      "expect": "JS 格式化：反混淆前先美化",
+      "fix": "npm install -g js-beautify",
+      "candidates": [
+        "{env:SEEP_TOOLS_DIR}/Node/js-beautify.cmd",
+        "{env:SEEP_TOOLS_DIR}/Node/js-beautify"
+      ]
+    },
+    {
+      "id": "capstone",
+      "kind": "optional",
+      "license": "free",
+      "tags": [
+        "binary",
+        "python"
+      ],
+      "purpose": "反汇编框架（脚本里做指令级分析）",
+      "install": {
+        "how": "pip",
+        "pkg": "capstone",
+        "cmd": "pip install capstone"
+      },
+      "verify": {
+        "kind": "python-import",
+        "arg": "capstone"
+      },
+      "expect": "反汇编框架（脚本里做指令级分析）",
+      "fix": "pip install capstone"
+    },
+    {
+      "id": "keystone-engine",
+      "kind": "optional",
+      "license": "free",
+      "tags": [
+        "binary",
+        "python"
+      ],
+      "purpose": "汇编器框架（构造补丁字节时用）",
+      "install": {
+        "how": "pip",
+        "pkg": "keystone-engine",
+        "cmd": "pip install keystone-engine"
+      },
+      "verify": {
+        "kind": "python-import",
+        "arg": "keystone"
+      },
+      "expect": "汇编器框架（构造补丁字节时用）",
+      "fix": "pip install keystone-engine"
+    },
+    {
+      "id": "unicorn",
+      "kind": "optional",
+      "license": "free",
+      "tags": [
+        "binary",
+        "python"
+      ],
+      "purpose": "CPU 模拟执行（脱壳/还原内存时用）",
+      "install": {
+        "how": "pip",
+        "pkg": "unicorn",
+        "cmd": "pip install unicorn"
+      },
+      "verify": {
+        "kind": "python-import",
+        "arg": "unicorn"
+      },
+      "expect": "CPU 模拟执行（脱壳/还原内存时用）",
+      "fix": "pip install unicorn"
+    },
+    {
+      "id": "pefile",
+      "kind": "optional",
+      "license": "free",
+      "tags": [
+        "binary",
+        "python"
+      ],
+      "purpose": "PE 结构解析（脚本里读段表/导入表）",
+      "install": {
+        "how": "pip",
+        "pkg": "pefile",
+        "cmd": "pip install pefile"
+      },
+      "verify": {
+        "kind": "python-import",
+        "arg": "pefile"
+      },
+      "expect": "PE 结构解析（脚本里读段表/导入表）",
+      "fix": "pip install pefile"
+    },
+    {
+      "id": "yara-python",
+      "kind": "optional",
+      "license": "free",
+      "tags": [
+        "binary",
+        "python"
+      ],
+      "purpose": "规则扫描（特征/样本分类）",
+      "install": {
+        "how": "pip",
+        "pkg": "yara-python",
+        "cmd": "pip install yara-python"
+      },
+      "verify": {
+        "kind": "python-import",
+        "arg": "yara"
+      },
+      "expect": "规则扫描（特征/样本分类）",
+      "fix": "pip install yara-python"
     }
   ]
 }
