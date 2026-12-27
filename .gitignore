@@ -79,3 +79,6 @@ setup/tool-paths.local.json
 dist/
 *.tgz
 opencode.jsonc
+
+# Ghidra MCP 本地分析工程（可能很大，不进仓库）
+pyghidra_mcp_projects/
