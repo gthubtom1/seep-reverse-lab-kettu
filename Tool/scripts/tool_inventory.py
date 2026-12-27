@@ -652,10 +652,40 @@ def parser():
     scanning = commands.add_parser("scan", allow_abbrev=False, description="Return counts and a sample from the scanned tree.")
     scanning.add_argument("directory")
     scanning.add_argument("--verify", action="store_true", help="run eligible built-in version checks")
+    pruning = commands.add_parser("prune", allow_abbrev=False,
+                                  description="Remove entries whose path is gone; --apply writes the change.")
+    pruning.add_argument("directory", nargs="?", default=None, help="only entries under this directory")
+    pruning.add_argument("--apply", action="store_true", help="write the pruned inventory")
     listing = commands.add_parser("list", allow_abbrev=False)
     listing.add_argument("name", nargs="?", help="case-insensitive substring of the saved name")
     commands.add_parser("verify", allow_abbrev=False).add_argument("path")
     return cli
+
+
+def prune(store, directory, apply, response):
+    """Drop entries whose path is gone (optionally limited to one directory)."""
+    document, raw = read_inventory(store)
+    scope = absolute(directory).resolve() if directory else None
+    keep, dropped = [], []
+    for row in document["tools"]:
+        path = row.get("path")
+        if scope is not None:
+            try:
+                parent = Path(str(path)).resolve()
+            except (OSError, ValueError):
+                parent = None
+            inside = parent is not None and (parent == scope or scope in parent.parents)
+            if not inside:
+                keep.append(row)
+                continue
+        gone = not path or not os.path.lexists(str(path))
+        (dropped if gone else keep).append(row)
+    response["removed"] = [{"name": row.get("name"), "path": row.get("path")} for row in dropped]
+    response["tools"] = keep
+    if apply and dropped:
+        document["tools"] = keep
+        save(store, document, raw)
+    return 0
 
 
 def main(argv=None):
@@ -678,6 +708,8 @@ def main(argv=None):
                 root = absolute(args.directory)
                 response["scan_root"] = str(root)
                 status = scan(store, root, args.verify, response)
+            elif args.command == "prune":
+                status = prune(store, args.directory, args.apply, response)
             elif args.command == "verify":
                 requested = absolute(args.path)
                 response["requested_path"] = str(requested)

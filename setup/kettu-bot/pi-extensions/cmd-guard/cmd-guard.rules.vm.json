@@ -8,7 +8,7 @@
   "skillRoot": null,
   "toolChainPaths": [],
   "defaultTimeout": 120,
-  "_timeout说明": "缺失或无效 timeout 时按类型补齐：探查 60s / 分析 180s / 构建·解释器 900s；有效显式正数优先，受 maxTimeout 上限约束。",
+  "_timeout说明": "缺失或无效 timeout 时按类型补齐：探查 60s / 分析 180s / 构建·解释器 900s；有效显式正数优先，受 maxTimeout 上限约束。 网络/进程全表枚举（Get-NetTCPConnection / netstat -ano / tasklist / wmic / Get-DnsClientCache / Get-CimInstance，含包在 powershell -Command 里的）按 scan 预算，不是 heavy。",
   "probeTimeout": 60,
   "analysisTimeout": 180,
   "heavyTimeout": 900,

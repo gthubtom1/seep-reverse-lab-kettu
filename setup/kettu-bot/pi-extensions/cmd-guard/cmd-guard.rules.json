@@ -5,7 +5,7 @@
   "_文档来源": "额外再从这些 Markdown 派生 GUI 名单（`` `a.exe`→`b` `` 或表格行）。默认已含 <技能包根>/TOOL-CHAIN.md、skillpack/skills/TOOLS.md、skillpack/skills/SKILL.md。写绝对路径才生效；不存在就跳过。",
   "toolChainPaths": [],
   "defaultTimeout": 600,
-  "_timeout说明": "缺失或无效 timeout 时按类型补齐：探查 30s / 分析 120s / 构建·解释器 600s；有效显式正数优先，受 maxTimeout 上限约束。",
+  "_timeout说明": "缺失或无效 timeout 时按类型补齐：探查 30s / 分析 120s / 构建·解释器 600s；有效显式正数优先，受 maxTimeout 上限约束。 网络/进程全表枚举（Get-NetTCPConnection / netstat -ano / tasklist / wmic / Get-DnsClientCache / Get-CimInstance，含包在 powershell -Command 里的）按 scan 预算，不是 heavy。",
   "probeTimeout": 60,
   "analysisTimeout": 900,
   "heavyTimeout": 3600,

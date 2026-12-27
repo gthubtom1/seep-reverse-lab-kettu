@@ -395,6 +395,17 @@ function pickTimeout(calls: Invocation[] | null): { secs: number; why: string } 
 		"wc", "diff", "comm", "xxd", "od", "hexdump", "strings", "readlink", "realpath",
 	]);
 	const gitReads = new Set(["status", "log", "diff", "show", "grep", "rev-parse", "rev-list", "ls-files", "ls-tree", "cat-file", "describe", "show-ref", "blame", "shortlog"]);
+	// 网络/进程全表枚举会卡十几分钟；它们通常被包在 powershell -Command 里，
+	// 按解释器算会拿到 heavy 预算（1 小时），所以先单独分类成"枚举"，用 scan 预算。
+	const enumerating = (call: Invocation): boolean => {
+		if (["netstat", "tasklist", "wmic", "arp"].includes(call.name)) return true;
+		if (!["powershell", "pwsh", "cmd"].includes(call.name)) return false;
+		const text = call.args.join(" ").toLowerCase();
+		return ["get-nettcpconnection", "get-dnsclientcache", "get-ciminstance", "get-process", "netstat", "tasklist", "wmic"].some(k => text.includes(k));
+	};
+	if (calls.every(enumerating)) {
+		return { secs: config.scanTimeout || config.defaultTimeout, why: "网络/进程枚举" };
+	}
 	if (calls.some(call => INTERPRETERS.has(call.name) || heavy.has(call.name) || (call.name === "git" && call.args[0] === "clone"))) {
 		return { secs: config.heavyTimeout, why: "解释器/包管理器/构建" };
 	}

@@ -519,10 +519,26 @@ await test("results never acquire long-chain warnings, user instructions, or unr
   }
 });
 
+await test("network and process enumeration gets the scan budget, not the interpreter budget", async t => {
+  const f = await fixture(t);
+  for (const command of [
+    'powershell -NoProfile -Command "Get-NetTCPConnection | Select-Object State"',
+    'powershell -NoProfile -Command "Get-DnsClientCache"',
+    "netstat -ano",
+    "tasklist",
+  ]) {
+    const input = await f.allowed(command);
+    assert.equal(input.timeout, 300, `${command} should use the scan budget`);
+  }
+  // 非枚举的 powershell 仍按解释器口径给 heavy 预算
+  const heavy = await f.allowed('powershell -NoProfile -Command "Start-Sleep -Seconds 5"');
+  assert.equal(heavy.timeout, 3600);
+});
+
 await test("guard reload exposes effective configuration and affects subsequent calls", async t => {
   const f = await fixture(t);
   assert.match(await f.command("guard"), /hardenSsh=true/);
-  f.writeRules({ hardenSsh: false, blockGui: true, probeTimeout: 7 });
+  f.writeRules({ hardenSsh: false, blockGui: true, probeTimeout: 7, analysisTimeout: 120, heavyTimeout: 600 });
   const reloaded = await f.command("guard", "reload");
   assert.match(reloaded, /hardenSsh=false/);
   assert.match(reloaded, /blockGui=true/);
