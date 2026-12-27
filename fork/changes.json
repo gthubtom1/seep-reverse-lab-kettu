@@ -1822,6 +1822,24 @@
         "method": "first-add"
       },
       "remove_when": "宿主自带调试器 MCP，或改为纯 GUI 驱动时。"
+    },
+    {
+      "id": "CUSTOM-DOSSIER",
+      "purpose": "新增技能 custom-fork-dossier：把“我们改过的软件”做成可机器核对的档案（上游基线/改动清单/锚点/验收/补丁/重建顺序），上游更新时按档案跟随重建；档案固定放目标目录 _seep_analysis/dossier。",
+      "owner": "fork 维护者",
+      "paths": [
+        "Tool/skill/custom-fork-dossier/SKILL.md"
+      ],
+      "upstream_dependencies": [],
+      "acceptance": [
+        "档案目录固定为 <目标>/_seep_analysis/dossier，不写全局索引。",
+        "rebuild 必须先比对 02-anchors.json，再分类重放/重定位/重分析。",
+        "锚点失配 >=2 处时按重构处理，旧档案只作参考。"
+      ],
+      "introduction": {
+        "method": "first-add"
+      },
+      "remove_when": "上游软件自带版本迁移机制，或本项目停止维护时。"
     }
   ]
 }
