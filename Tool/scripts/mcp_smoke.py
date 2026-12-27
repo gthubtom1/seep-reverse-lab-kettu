@@ -30,7 +30,10 @@ def main(argv=None):
     box = {}
 
     def reader(stream):
-        box['line'] = stream.readline()
+        try:
+            box['line'] = stream.readline()
+        except Exception:  # 进程被 kill 后管道关闭，读线程异常不应污染 stderr
+            box['line'] = ''
 
     proc = None
     try:
