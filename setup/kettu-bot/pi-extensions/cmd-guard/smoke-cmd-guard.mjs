@@ -65,8 +65,15 @@ async function fixture(t, overrides = {}, { document = true } = {}) {
   const sourceRules = join(dirname(source), "cmd-guard.rules.json");
   const rulesPath = join(root, "cmd-guard.rules.json");
   if (existsSync(sourceRules)) copyFileSync(sourceRules, rulesPath);
+  // 这个夹具用固定预算跑行为用例（30/120/600/1800），与仓库当前默认值解耦：
+  // 断言测的是分类与注入行为，不该随产品默认预算变化而整体飘红。
   const rules = {
     ...(existsSync(rulesPath) ? JSON.parse(readFileSync(rulesPath, "utf8")) : {}),
+    probeTimeout: 30,
+    analysisTimeout: 120,
+    heavyTimeout: 600,
+    scanTimeout: 180,
+    maxTimeout: 1800,
     skillRoot: root,
     toolChainPaths: [],
     ...overrides,
@@ -528,11 +535,11 @@ await test("network and process enumeration gets the scan budget, not the interp
     "tasklist",
   ]) {
     const input = await f.allowed(command);
-    assert.equal(input.timeout, 300, `${command} should use the scan budget`);
+    assert.equal(input.timeout, 180, `${command} should use the scan budget`);
   }
   // 非枚举的 powershell 仍按解释器口径给 heavy 预算
   const heavy = await f.allowed('powershell -NoProfile -Command "Start-Sleep -Seconds 5"');
-  assert.equal(heavy.timeout, 3600);
+  assert.equal(heavy.timeout, 600, "非枚举的 powershell 仍按解释器预算");
 });
 
 await test("guard reload exposes effective configuration and affects subsequent calls", async t => {
