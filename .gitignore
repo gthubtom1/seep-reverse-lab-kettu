@@ -85,3 +85,6 @@ pyghidra_mcp_projects/
 
 # 安装器写入的本机工具目录指针（每台机器不同，不进版本库）
 .seep-tools-dir
+
+# 安装器回归测试会临时建 “py check ...” 目录，跑完可能残留
+py check */
