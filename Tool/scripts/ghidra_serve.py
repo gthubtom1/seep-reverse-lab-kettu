@@ -63,7 +63,11 @@ def main(argv=None):
     cmd = [sys.executable, '-m', 'pyghidra_mcp', '--transport', 'streamable-http',
            '--port', str(port), '--project-path', project, path]
     creation = 0x00000008 if os.name == 'nt' else 0
-    subprocess.Popen(cmd, cwd=project, creationflags=creation,
+    # Windows 控制台默认 GBK；提示词/元数据里出现 © 之类字符会把服务进程打挂。
+    child_env = dict(os.environ)
+    child_env['PYTHONIOENCODING'] = 'utf-8'
+    child_env['PYTHONUTF8'] = '1'
+    subprocess.Popen(cmd, cwd=project, env=child_env, creationflags=creation,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     deadline = time.time() + max(1, args.wait)
     while time.time() < deadline:
