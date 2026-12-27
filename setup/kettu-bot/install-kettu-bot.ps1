@@ -44,7 +44,15 @@ if (-not [string]::IsNullOrWhiteSpace($ToolsDir)) {
 }
 # 只对本次安装生效，不写用户环境：测试/临时目录会把全局变量污染成 tmp 路径，
 # 之后所有 MCP（ghidra/x64dbg）都去那里找目标文件，表现为“连不上/超时”。
-Write-Info "工具目录（本次安装）: $env:SEEP_TOOLS_DIR（未写入用户环境；需长期生效请自行设系统变量）"
+Write-Info "工具目录（本次安装）: $env:SEEP_TOOLS_DIR"
+# 记录到部署仓内的指针文件：MCP 由 Kettu/Pi 启动时没有本次会话的环境变量，
+# 读这个文件即可找到工具目录；文件进 .gitignore，不污染仓库也不写用户环境。
+$toolsPointer = Join-Path $Repo '.seep-tools-dir'
+try {
+    [IO.File]::WriteAllText($toolsPointer, $env:SEEP_TOOLS_DIR, (New-Object Text.UTF8Encoding $false))
+} catch {
+    Write-Warn "工具目录指针写入失败：$($_.Exception.Message)"
+}
 if (-not $PSBoundParameters.ContainsKey('AgentDir')) {
     $AgentDir = if ($env:SEEP_AGENT_DIR) { $env:SEEP_AGENT_DIR }
                 elseif ($env:PI_CODING_AGENT_DIR) { $env:PI_CODING_AGENT_DIR }

@@ -82,3 +82,6 @@ opencode.jsonc
 
 # Ghidra MCP 本地分析工程（可能很大，不进仓库）
 pyghidra_mcp_projects/
+
+# 安装器写入的本机工具目录指针（每台机器不同，不进版本库）
+.seep-tools-dir

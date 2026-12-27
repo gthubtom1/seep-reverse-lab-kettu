@@ -13,6 +13,19 @@ import time
 import urllib.error
 import urllib.request
 
+def _repo_pointer():
+    """部署仓内的 .seep-tools-dir（安装器写入；不写用户环境变量）。"""
+    here = os.path.dirname(os.path.abspath(__file__))
+    for root in (os.path.abspath(os.path.join(here, '..', '..')),
+                 os.path.abspath(os.path.join(here, '..'))):
+        p = os.path.join(root, '.seep-tools-dir')
+        if os.path.isfile(p):
+            value = open(p, encoding='utf-8-sig').read().strip()
+            if value and os.path.isdir(value):
+                return value
+    return None
+
+
 _env_tools = os.environ.get('SEEP_TOOLS_DIR')
 # 宿主进程可能带着过期的环境变量（例如安装器测试留下的临时目录）启动；
 # 指向不存在的目录时回退到默认工具仓，避免 MCP 直接连不上。
@@ -26,7 +39,7 @@ BASE_PORT = int(os.environ.get('SEEP_GHIDRA_MCP_PORT') or 8000)
 def _candidates():
     env = os.environ.get('SEEP_TOOLS_DIR')
     default = 'D:/Tools' if os.name == 'nt' else os.path.expanduser('~/tools')
-    return [d for d in (env, default) if d]
+    return [d for d in (env, _repo_pointer(), default) if d]
 
 
 def tool_file(name):
