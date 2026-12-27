@@ -2004,7 +2004,8 @@
         "部署段落指向 INSTALL-AGENT.md，且两条安装路线都与仓库脚本一致。"
       ],
       "introduction": {
-        "method": "first-add"
+        "method": "first-change",
+        "expected_commit": "7eee27858b164e8555d595f3e84143e3b68138b0"
       },
       "remove_when": "上游提供同等入口协议时。"
     }
