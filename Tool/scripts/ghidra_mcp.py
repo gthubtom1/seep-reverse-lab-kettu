@@ -37,7 +37,11 @@ if not path or not os.path.exists(path):
     raise SystemExit(2)
 
 os.environ.setdefault('GHIDRA_INSTALL_DIR', 'D:/Tools/Ghidra')
-project = os.path.join(TOOLS, 'ghidra-projects')
+import hashlib
+stat = os.stat(path)
+key = hashlib.sha256(('%s|%d|%d' % (os.path.abspath(path), stat.st_size, int(stat.st_mtime))).encode()).hexdigest()[:10]
+name = os.path.splitext(os.path.basename(path))[0] + '_' + key
+project = os.path.join(TOOLS, 'ghidra-projects', name)
 os.makedirs(project, exist_ok=True)
 os.execv(sys.executable, [sys.executable, '-m', 'pyghidra_mcp', '--transport', 'stdio',
                           '--project-path', project, path])
