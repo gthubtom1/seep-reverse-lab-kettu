@@ -395,8 +395,12 @@ function Get-KettuMcpServices {
             # 无界面 idalib 模式：不弹 IDA 窗口、不需要点插件；引擎自带 worker 管理。
             $wheel = Get-ChildItem -LiteralPath (Join-Path $idaRoot 'idalib/python') -Filter 'idapro-*.whl' -ErrorAction SilentlyContinue | Select-Object -First 1
             if ($wheel) {
-                $probe = & $script:KettuPython -c 'import idapro' 2>$null
-                if ($LASTEXITCODE -ne 0) {
+                $idaproOk = $false
+                try {
+                    & $script:KettuPython -W ignore -c 'import idapro' *> $null
+                    $idaproOk = ($LASTEXITCODE -eq 0)
+                } catch { $idaproOk = $false }
+                if (-not $idaproOk) {
                     if ($SkipDeps) {
                         Write-Warn '缺 idapro（idalib 轮子），已跳过安装（-SkipDeps）'
                     } else {
