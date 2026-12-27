@@ -1,6 +1,6 @@
 # SEEP Reverse Lab — Kettu Bot（轻量版）
 
-> 当前是否已部署、如何从零重装、文档地图，先看 [fork/STATUS.md](fork/STATUS.md)。
+> 当前是否已部署、如何从零重装、文档地图，先看仓库根 `fork/STATUS.md`。
 
 ## 先确认 Bot 和安装路线
 
@@ -20,8 +20,9 @@
 
 | 步骤 | 动作 |
 | --- | --- |
-| 1 | `git clone https://github.com/gthubtom1/seep-reverse-lab-kettu.git D:\Project\seep-reverse-lab-kettu` |
-| 2 | `cd D:\Project\seep-reverse-lab-kettu`，然后 `powershell -NoProfile -ExecutionPolicy Bypass -File ./setup/kettu-bot/install-kettu-bot.ps1`。有 IDA 加 `-IdaRoot "<IDA 目录>"`，没有加 `-SkipIda`；要装到别的根就同时给 `-AgentDir`、`-SharedSkillsDir`、`-StateRoot`。 |
+| 0 | 前置：Git、**Python 3.11+**、**Node 20+**（js-reverse 要求 `^20.19 \|\| ^22.12 \|\| >=23`）；Kettu 已安装。以下克隆到**部署仓** `D:\Seep-Deploy`；开发仓 `D:\Project\seep-reverse-lab-kettu` 只做维护，不在那里安装。 |
+| 1 | `git clone https://github.com/gthubtom1/seep-reverse-lab-kettu.git D:\Seep-Deploy` |
+| 2 | `cd D:\Seep-Deploy`，然后 `powershell -NoProfile -ExecutionPolicy Bypass -File ./setup/kettu-bot/install-kettu-bot.ps1`。有 IDA 加 `-IdaRoot "<IDA 目录>"`，没有加 `-SkipIda`；要装到别的根就同时给 `-AgentDir`、`-SharedSkillsDir`、`-StateRoot`。 |
 | 3 | 在 Kettu 里新建 Bot：名称头像随意，**handle 填 `seep-orig`**（也可用别的名字，后续用 `-BotHandle` 指过去）。没有建 Bot 的权限时，先跳过本步。 |
 | 4 | `powershell -NoProfile -ExecutionPolicy Bypass -File ./setup/kettu-bot/sync-role.ps1 -BotHandle seep-orig`。脚本写不了 `bots` 目录时，改用 `-PrintRole` 输出角色正文，整段粘贴到 Bot 的角色说明框。 |
 | 5 | 验收：`python -IB fork/accept.py` 退出 0（源码层）；`python -I <agent>/seep-inventory/tool_inventory.py --data-root <agent> list` 有 `radare2`/`jadx`/`apktool`；新开一个会话确认技能与 MCP 可见。 |

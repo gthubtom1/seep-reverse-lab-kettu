@@ -48,25 +48,28 @@ def main(argv=None):
     args = ap.parse_args(argv)
 
     path = target(args.target)
-    project = os.path.join(TOOLS, 'ghidra-projects', 'server_%d' % args.port)
+    import hashlib
+    key = hashlib.sha256(('%s' % os.path.abspath(path)).encode()).hexdigest()[:8] if path else 'none'
+    port = args.port + (int(key, 16) % 200 if path else 0)
+    project = os.path.join(TOOLS, 'ghidra-projects', 'server_%s' % key)
     os.makedirs(project, exist_ok=True)
-    if port_open(args.port):
-        print(json.dumps({'ok': True, 'already_running': True, 'port': args.port, 'url': 'http://127.0.0.1:%d/mcp' % args.port}))
+    if port_open(port):
+        print(json.dumps({'ok': True, 'already_running': True, 'port': port, 'url': 'http://127.0.0.1:%d/mcp' % port}))
         return 0
     if not path or not os.path.exists(path):
         print(json.dumps({'ok': False, 'error': 'no target (set ghidra_target.txt)'}))
         return 2
     os.environ.setdefault('GHIDRA_INSTALL_DIR', 'D:/Tools/Ghidra')
     cmd = [sys.executable, '-m', 'pyghidra_mcp', '--transport', 'streamable-http',
-           '--port', str(args.port), '--project-path', project, path]
+           '--port', str(port), '--project-path', project, path]
     creation = 0x00000008 if os.name == 'nt' else 0
     subprocess.Popen(cmd, cwd=project, creationflags=creation,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     deadline = time.time() + max(1, args.wait)
     while time.time() < deadline:
-        if port_open(args.port):
-            print(json.dumps({'ok': True, 'started': True, 'port': args.port,
-                              'url': 'http://127.0.0.1:%d/mcp' % args.port, 'target': path}))
+        if port_open(port):
+            print(json.dumps({'ok': True, 'started': True, 'port': port,
+                              'url': 'http://127.0.0.1:%d/mcp' % port, 'target': path}))
             return 0
         time.sleep(1)
     print(json.dumps({'ok': False, 'error': 'port %d not ready' % args.port}))

@@ -16,8 +16,29 @@ import urllib.request
 TOOLS = os.environ.get('SEEP_TOOLS_DIR') or ('D:/Tools' if os.name == 'nt' else os.path.expanduser('~/tools'))
 HERE = os.path.dirname(os.path.abspath(__file__))
 SERVE = os.path.join(HERE, 'ghidra_serve.py')
-PORT = int(os.environ.get('SEEP_GHIDRA_MCP_PORT') or 8000)
-URL = 'http://127.0.0.1:%d/mcp' % PORT
+BASE_PORT = int(os.environ.get('SEEP_GHIDRA_MCP_PORT') or 8000)
+
+
+def target_path():
+    env = os.environ.get('SEEP_GHIDRA_TARGET')
+    if env:
+        return env
+    pointer = os.path.join(TOOLS, 'ghidra_target.txt')
+    if os.path.isfile(pointer):
+        return open(pointer, encoding='utf-8-sig').read().strip()
+    return None
+
+
+def current_port():
+    import hashlib
+    path = target_path()
+    if not path:
+        return BASE_PORT
+    key = hashlib.sha256(os.path.abspath(path).encode()).hexdigest()[:8]
+    return BASE_PORT + int(key, 16) % 200
+
+
+URL = 'http://127.0.0.1:%d/mcp' % current_port()
 HEADERS = {'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream'}
 
 
@@ -36,7 +57,7 @@ def ensure():
     if alive():
         return True
     try:
-        subprocess.run([sys.executable, SERVE, '--port', str(PORT), '--wait', '120'],
+        subprocess.run([sys.executable, SERVE, '--port', str(BASE_PORT), '--wait', '120'],
                        timeout=150, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
         return False

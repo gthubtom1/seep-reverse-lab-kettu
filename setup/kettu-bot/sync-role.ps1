@@ -37,16 +37,16 @@ if (-not (Test-Path -LiteralPath $BotsRoot -PathType Container)) {
     throw "Kettu bots 目录不存在：$BotsRoot（先在本机创建 Bot，或确认 -BotsRoot）"
 }
 
-$BEGIN = '<!-- seep:begin -->'
-$END = '<!-- seep:end -->'
-
 if ($PrintRole) {
     # 没有 Kettu 权限或不想脚本改文件时，直接输出角色正文，粘贴到 Bot 的角色框即可。
     [Console]::Out.Write([IO.File]::ReadAllText($Role, [Text.Encoding]::UTF8))
     exit 0
 }
 
-Write-Host "`n>>> 同步 Bot 角色：$BotHandle" -ForegroundColor Cyan
+$BEGIN = '<!-- seep:begin -->'
+$END = '<!-- seep:end -->'
+
+
 
 $targets = @()
 $seen = @()

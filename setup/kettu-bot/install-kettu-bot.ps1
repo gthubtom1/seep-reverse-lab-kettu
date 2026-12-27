@@ -570,10 +570,20 @@ Write-Host "安装摘要:       $summaryPath"
 # 套件项冒烟：真的发一次 initialize，确认“能起 + 能回应”，不是只看文件在不在。
 $smoke = Join-Path $Repo 'Tool/scripts/mcp_smoke.py'
 if ((Test-Path -LiteralPath $smoke) -and $script:KettuMcpReady) {
+    $smokeRows = @()
     foreach ($id in @('ghidra', 'x64dbg')) {
         if ($services.Contains($id)) {
             $cmd = @($services[$id].command) + @($services[$id].args)
-            & $script:KettuPython -I -B $smoke --name $id -- @cmd 2>&1 | ForEach-Object { Write-Host "   $_" }
+            $out = & $script:KettuPython -I -B $smoke --name $id --timeout 90 -- @cmd 2>&1
+            $code = $LASTEXITCODE
+            $out | ForEach-Object { Write-Host "   $_" }
+            $smokeRows += [ordered]@{ id = $id; exit = $code; detail = ($out -join ' ').Trim() }
+        }
+    }
+    if ($smokeRows.Count) {
+        [IO.File]::WriteAllText((Join-Path $StateDir 'mcp-smoke.json'), (ConvertTo-Json -InputObject $smokeRows -Depth 4), (New-Object Text.UTF8Encoding $false))
+        if (@($smokeRows | Where-Object { $_.exit -ne 0 }).Count) {
+            Write-Warn '有套件冒烟失败：见 state/mcp-smoke.json；Pi 侧仍可用，但 Kettu 注册前请先修好。'
         }
     }
 }
@@ -598,6 +608,19 @@ if (Test-Path -LiteralPath $requirementsScript) {
     Write-Host "缺件报告:     $requirementsReport"
 } else {
     Write-Info '未找到 setup/check-requirements.py，跳过缺件清单'
+}
+
+# 首次登记仓内工具库存（list 才会有 jadx/apktool/radare2）
+$inventory = Join-Path $AgentDir 'seep-inventory\tool_inventory.py'
+if ((Test-Path -LiteralPath $inventory) -and $script:KettuMcpReady) {
+    Write-Step '登记仓内工具库存'
+    foreach ($rel in @('Tool/mcp/Tool/safe/radare2', 'Tool/mcp/Tool/safe/jadx', 'Tool/mcp/Tool/safe/apktool')) {
+        $dir = Join-Path $Repo $rel
+        if (Test-Path -LiteralPath $dir) {
+            & $script:KettuPython -I -B $inventory --data-root $AgentDir scan $dir 2>&1 | Out-Null
+        }
+    }
+    Write-Ok '库存已登记（radare2 / jadx / apktool）'
 }
 
 # 自动补免费工具（默认关闭；-AutoInstallTools 才执行）

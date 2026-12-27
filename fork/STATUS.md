@@ -21,20 +21,20 @@
 
 ## 一、一句话现状
 
-代码已完成并定版（`main` = `3d6716d`，标签 `v1.0.0`~`v1.0.3-1.15.0-20261226`），**本机当前是干净环境、未安装任何 SEEP**（2026-12-27 按用户要求卸载并清理）。源码、离线二进制、安装脚本、验收器都在仓库里，随时可重装。
+代码已完成并定版（`main` = `1232066`，标签 `v1.0.0`~`v3.0.0-1.15.0-20261226`），**本机已部署到部署仓 `D:\Seep-Deploy`**（6 个 SEEP 相关 MCP：seep 4 组 + ghidra + x64dbg），开发仓仅供维护。
 
 | 项 | 值 |
 | --- | --- |
 | 交付提交 | `6e9f1707cac7`（V11 合并提交） |
-| 当前 main | `3d6716d`（之后只加过文档与角色修正） |
+| 当前 main | `1232066`（三仓一致：开发仓 / 部署仓 / GitHub） |
 | 分叉起点 B | `441e0f352266cd25be74bfb33ee6cc1b399372f9` |
 | 上游目标 U / 已验收基线 | 均无，`last_accepted_upstream` 保持 `null` |
 | 离线验收 | `python -IB fork/accept.py` → **退出 0，16 组 384 项** |
 | 台账 | `python -IB fork/check.py --local HEAD --json` → 退出 10（仅本地清点），0 漏登 |
 | 外部工具仓 | `SEEP_TOOLS_DIR = D:\Tools`（注册表 40 项；仅 burp 付费未装） |
-| MCP 套件 | `ghidra`（20 工具）与 `x64dbg`（80 工具）已连通；**安装器尚未自动注册这两项**（见待办） |
+| MCP 套件 | `ghidra`（20 工具）与 `x64dbg`（80 工具）已连通；安装器已按 `setup/mcp-kit.json` 探测并入（Pi 与 Kettu 配置文件同源）；Kettu 库注册需一次 `add_mcp_server`（安装器无 API） |
 | 定制档案技能 | `custom-fork-dossier` 随安装分发；档案固定放 `<目标>/_seep_analysis/dossier` |
-| 本机部署 | **无**（Pi 无 AGENTS.md/seep-system.md/extensions/库存；`~/.pi/agent/mcp.json` 只有 `magpie`；共享技能只剩用户自己的 9 项；Kettu MCP 库只有 `agent-desktop`） |
+| 本机部署 | Pi `~/.pi/agent`（AGENTS/seep-system/extensions/库存齐，收据 19 条）；共享技能 20 个；Kettu 库 6 条服务 + agent-desktop |
 
 ## 二、要重装：两条路线，按需要选
 
@@ -57,7 +57,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File ./setup/kettu-bot/sync-role.
 ```bash
 python -IB fork/accept.py        # 退出 0 = 通过；退出 2 = 有源码缺项或需运行时证据
 python -IB fork/check.py --local HEAD --json   # 退出 10 = 仅本地清点，正常
-python -IB setup/verify.ps1      # PowerShell；工作台体检，READY/❌
+powershell -NoProfile -ExecutionPolicy Bypass -File ./setup/verify.ps1   # 工作台体检，READY/❌
 ```
 
 真机六项（V11 交接词的 C1–C6）见 `fork/history/V11-DELIVERY.md`。
@@ -75,7 +75,7 @@ python -IB setup/verify.ps1      # PowerShell；工作台体检，READY/❌
 | --- | --- | --- |
 | `INSTALL-KETTU.md` = `setup/kettu-bot/README.md`（字节一致） | **现状**：五步换机、参数、验收、旧部署升级、恢复 | 安装/换机/排查 |
 | `fork/README.md` | **现状**：台账与合并前比对的做法 | 跟随上游 |
-| `fork/changes.json` | **现状**：55 个编号、87 条路径（截至本文），每个改动的目的/归属/退役条件 | 想知道“我们改了什么” |
+| `fork/changes.json` | **现状**：56 个编号、87 条路径（截至本文），每个改动的目的/归属/退役条件 | 想知道“我们改了什么” |
 | `fork/history/V11-DELIVERY.md` | **现状**：C1–C6 实测证据、未测项、回退方式 | 验收/回退 |
 | `fork/history/V10-local.md` | **历史**：V10 候选的“不予签收”结论（当时缺 #09） | 只作历史；#09 已在 V11 修好 |
 | `fork/history/HANDOFF.template.md` | 模板 | 写新交接时用 |

@@ -8,6 +8,7 @@ import argparse
 import json
 import subprocess
 import sys
+import threading
 
 
 def main(argv=None):
@@ -26,20 +27,33 @@ def main(argv=None):
         'jsonrpc': '2.0', 'id': 1, 'method': 'initialize',
         'params': {'protocolVersion': '2024-11-05', 'capabilities': {},
                    'clientInfo': {'name': 'smoke', 'version': '1'}}}) + '\n'
+    box = {}
+
+    def reader(stream):
+        box['line'] = stream.readline()
+
+    proc = None
     try:
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, text=True)
         proc.stdin.write(init)
         proc.stdin.flush()
-        line = proc.stdout.readline()
+        thread = threading.Thread(target=reader, args=(proc.stdout,), daemon=True)
+        thread.start()
+        thread.join(args.timeout)
+        if thread.is_alive():
+            print('%s: FAIL timeout after %ss' % (args.name, args.timeout))
+            return 1
     except OSError as exc:
         print('%s: FAIL %s' % (args.name, exc))
         return 1
     finally:
-        try:
-            proc.kill()
-        except Exception:  # noqa: BLE001
-            pass
+        if proc is not None:
+            try:
+                proc.kill()
+            except Exception:  # noqa: BLE001
+                pass
+    line = box.get('line') or ''
     if not line:
         print('%s: FAIL no response' % args.name)
         return 1
@@ -48,10 +62,14 @@ def main(argv=None):
     except ValueError:
         print('%s: FAIL bad json: %s' % (args.name, line[:120]))
         return 1
-    if 'result' not in reply:
+    if reply.get('id') != 1:
+        print('%s: FAIL unexpected id %r' % (args.name, reply.get('id')))
+        return 1
+    result = reply.get('result')
+    if not isinstance(result, dict) or not result:
         print('%s: FAIL %s' % (args.name, str(reply.get('error'))[:120]))
         return 1
-    info = reply['result'].get('serverInfo', {})
+    info = result.get('serverInfo', {}) or {}
     print('%s: OK %s %s' % (args.name, info.get('name', '?'), info.get('version', '')))
     return 0
 

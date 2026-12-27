@@ -506,7 +506,8 @@
         "how": "winget",
         "cmd": "winget install Google.PlatformTools",
         "url": "https://developer.android.com/tools/releases/platform-tools",
-        "note": "解压到 <toolsDir>/platform-tools"
+        "note": "解压到 <toolsDir>/platform-tools",
+        "wingetId": "Google.PlatformTools"
       },
       "path_names": [
         "adb"
@@ -638,7 +639,8 @@
       "install": {
         "how": "pip",
         "cmd": "pip install mitmproxy",
-        "note": "默认不要开；先确认目标没有 TLS pinning 与代理检测"
+        "note": "默认不要开；先确认目标没有 TLS pinning 与代理检测",
+        "pkg": "mitmproxy"
       },
       "path_names": [
         "mitmdump"

@@ -1771,7 +1771,6 @@
       "owner": "fork 维护者",
       "paths": [
         "setup/ensure-tools.py",
-        "setup/mcp-kit.json",
         "Tool/scripts/jsdeobf.py"
       ],
       "upstream_dependencies": [
@@ -1914,6 +1913,28 @@
         "method": "first-add"
       },
       "remove_when": "Kettu 支持安装器直接注册 MCP 时。"
+    },
+    {
+      "id": "FORK-GITIGNORE",
+      "purpose": "仓库忽略规则：排除 Ghidra 本地分析工程等生成物，避免把大目录带进 git。",
+      "owner": "fork 维护者",
+      "paths": [
+        ".gitignore"
+      ],
+      "upstream_dependencies": [
+        {
+          "path": ".gitignore",
+          "kind": "file",
+          "trigger": "上游调整忽略规则时合并本段"
+        }
+      ],
+      "acceptance": [
+        "git check-ignore pyghidra_mcp_projects 命中；仓库无未跟踪生成物。"
+      ],
+      "introduction": {
+        "method": "first-change"
+      },
+      "remove_when": "上游自带等价忽略规则时。"
     }
   ]
 }
