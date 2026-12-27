@@ -558,6 +558,11 @@ if (-not $env:SEEP_TOOLS_DIR -or [string]::IsNullOrWhiteSpace($env:SEEP_TOOLS_DI
 # 外部工具缺件清单：按 setup/tool-registry.json 解析，列出「还缺什么 + 免费/付费 + 装法」。
 Write-Step '外部工具缺件清单（按 tool-registry 解析）'
 $requirementsReport = Join-Path $StateDir 'requirements-report.json'
-& $script:KettuPython -I -B (Join-Path $Repo 'setup/check-requirements.py') --repo $Repo --write $requirementsReport 2>&1 |
-    ForEach-Object { Write-Host "   $_" }
-Write-Host "缺件报告:     $requirementsReport"
+$requirementsScript = Join-Path $Repo 'setup/check-requirements.py'
+if (Test-Path -LiteralPath $requirementsScript) {
+    & $script:KettuPython -I -B $requirementsScript --repo $Repo --write $requirementsReport 2>&1 |
+        ForEach-Object { Write-Host "   $_" }
+    Write-Host "缺件报告:     $requirementsReport"
+} else {
+    Write-Info '未找到 setup/check-requirements.py，跳过缺件清单'
+}

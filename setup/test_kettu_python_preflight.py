@@ -142,6 +142,19 @@ class Preflight:
                         SEEP_PYTHON=str(self.fallback), VERSION_TEXT="Python 3.11.0", VERSION_RC="0",
                         RUNTIME_RC="0", DEPS_RC="0", REPAIR="yes")
 
+    @staticmethod
+    def without_requirements(tokens):
+        # 缺件清单那一步是安装末尾的旁路检查，不属于预检序列；按调用分组剔除。
+        groups, current = [], []
+        for token in tokens:
+            if token.startswith("[") and token.endswith("]") and current:
+                groups.append(current)
+                current = []
+            current.append(token)
+        if current:
+            groups.append(current)
+        return [token for group in groups if "check-requirements.py" not in group for token in group]
+
     def run_cli(self, *flags, error=None, existing=False, **env):
         result = subprocess.run([self.shell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                                  "-File", "run.ps1", *flags], cwd=self.root, env={**self.env, **env},
@@ -149,7 +162,8 @@ class Preflight:
                                 timeout=20)
         output = result.stdout.decode("utf-8-sig", errors="replace")
         log = self.root / "calls"
-        self.calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+        raw_calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+        self.calls = self.without_requirements(raw_calls)
         if error:
             self.assertNotEqual(result.returncode, 0, self.calls)
             self.assertIn(error, output)
