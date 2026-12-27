@@ -118,10 +118,12 @@ G-Auth 授权门、配套资源路径、MCP 联动规约），把其中全部内
 ## 四、 Agent 自动化部署与校验协议
 
 ### 1. 部署执行
-**换机/新机器先读仓库根 `INSTALL-AGENT.md`**（给智能体的装机契约，含探测决策表、参数、验收；路径机器无关）。
+当用户要求"部署当前工作台""安装环境""按文档部署"时，执行：
 
-- 有 Kettu：`powershell -NoProfile -ExecutionPolicy Bypass -File .\setup\kettu-bot\install-kettu-bot.ps1 [-ToolsDir <工具目录>] [-IdaRoot <IDA目录>]`
-- 只有 Pi：`cd setup; powershell -ExecutionPolicy Bypass -File .\install.ps1`
+```powershell
+cd setup
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
 
 Linux / macOS：`chmod +x setup/install.sh && ./setup/install.sh`
 

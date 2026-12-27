@@ -1984,30 +1984,6 @@
         "method": "first-add"
       },
       "remove_when": "上游提供等价的机器无关安装器与自检时。"
-    },
-    {
-      "id": "FORK-AGENTS",
-      "purpose": "根 AGENTS.md 换成 fork 的通用执行协议：作战模式开关、非作战禁令、部署/更新/卸载入口与换机契约指引。",
-      "owner": "fork 维护者",
-      "paths": [
-        "AGENTS.md"
-      ],
-      "upstream_dependencies": [
-        {
-          "path": "Tool/prompts/AGENTS.md",
-          "kind": "file",
-          "trigger": "上游提示词协议变化时人工对齐"
-        }
-      ],
-      "acceptance": [
-        "根 AGENTS.md 只做入口与协议说明，不改上游 prompts 内容。",
-        "部署段落指向 INSTALL-AGENT.md，且两条安装路线都与仓库脚本一致。"
-      ],
-      "introduction": {
-        "method": "first-change",
-        "expected_commit": "7eee27858b164e8555d595f3e84143e3b68138b0"
-      },
-      "remove_when": "上游提供同等入口协议时。"
     }
   ]
 }
