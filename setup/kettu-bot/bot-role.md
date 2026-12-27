@@ -57,3 +57,7 @@
 - 探测未知目标先用 5–10 秒；`find`/全盘先限路径深度。
 - GUI、交互程序、常驻进程后台跑，只轮询日志。
 - 单步失败两次换路，同一现象第三次停下报结论。
+
+## IDA 用法（idalib 无界面）
+
+`seep-ida` 不需要打开 IDA：先调 `idb_open(input_path=...)` 拿 `session_id`，之后每个调用带 `database=<session_id>`；换目标就再 `idb_open` 一次。

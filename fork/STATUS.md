@@ -32,7 +32,7 @@
 | 离线验收 | `python -IB fork/accept.py` → **退出 0，16 组 384 项** |
 | 台账 | `python -IB fork/check.py --local HEAD --json` → 退出 10（仅本地清点），0 漏登 |
 | 外部工具仓 | `SEEP_TOOLS_DIR = D:\Tools`（注册表 40 项；仅 burp 付费未装） |
-| MCP 套件 | `ghidra`（20 工具）与 `x64dbg`（80 工具）已连通；安装器已按 `setup/mcp-kit.json` 探测并入（Pi 与 Kettu 配置文件同源）；x64dbg 插件随仓库分发并自动部署；Kettu 库注册需一次 `add_mcp_server`（安装器无 API） |
+| MCP 套件 | `ghidra`（20 工具）与 `x64dbg`（80 工具）已连通；安装器已按 `setup/mcp-kit.json` 探测并入（Pi 与 Kettu 配置文件同源）；x64dbg 插件随仓库分发并自动部署；IDA 走 idalib 无界面（无需开 IDA）；Kettu 库注册需一次 `add_mcp_server`（安装器无 API） |
 | 定制档案技能 | `custom-fork-dossier` 随安装分发；档案固定放 `<目标>/_seep_analysis/dossier` |
 | 本机部署 | Pi `~/.pi/agent`（AGENTS/seep-system/extensions/库存齐，收据 19 条）；共享技能 20 个；Kettu 库 6 条服务 + agent-desktop |
 

@@ -384,29 +384,33 @@ function Get-KettuMcpServices {
 
     if (-not $SkipIda) {
         $idaRoot = if (-not [string]::IsNullOrWhiteSpace($IdaRoot)) { $IdaRoot } else { $env:SEEP_IDA_ROOT }
-        if (-not [string]::IsNullOrWhiteSpace($idaRoot) -and (Test-Path -LiteralPath (Join-Path $idaRoot 'ida.exe'))) {
-            $tmpAgent = Join-Path $env:TEMP ("seep-kettu-ida-" + [guid]::NewGuid().ToString('N'))
-            New-Item -ItemType Directory -Path $tmpAgent -Force | Out-Null
-            $savedAgent = $env:SEEP_AGENT_DIR
-            try {
-                $env:SEEP_AGENT_DIR = $tmpAgent
-                $tmpMcp = Join-Path $tmpAgent 'mcp.json'
-                [IO.File]::WriteAllText($tmpMcp, '{"mcpServers":{}}', (New-Object Text.UTF8Encoding $false))
-                Write-Info "检测到 IDA：$idaRoot，生成 IDA MCP 配置..."
-                & (Join-Path (Join-Path $Repo 'setup') 'install-ida.ps1') -IdaRoot $idaRoot -SkipPip:$SkipDeps 2>&1 | ForEach-Object { Write-Info "$_" }
-                if (Test-Path -LiteralPath $tmpMcp) {
-                    $m = [IO.File]::ReadAllText($tmpMcp, [Text.Encoding]::UTF8) | ConvertFrom-Json
-                    if ($m.mcpServers -and $m.mcpServers.ida -and $m.mcpServers.ida.command) {
-                        $idaCmd = ([string]$m.mcpServers.ida.command).Replace('/', '\')
-                        $services['seep-ida'] = [ordered]@{ command = $idaCmd; args = @($m.mcpServers.ida.args) }
+        if (-not [string]::IsNullOrWhiteSpace($idaRoot) -and
+            ((Test-Path -LiteralPath (Join-Path $idaRoot 'ida.exe')) -or (Test-Path -LiteralPath (Join-Path $idaRoot 'ida64.exe'))) ) {
+            Write-Info "检测到 IDA：$idaRoot"
+            $rootPointer = Join-Path $env:SEEP_TOOLS_DIR 'ida_root.txt'
+            if (-not (Test-Path -LiteralPath $rootPointer)) {
+                [IO.File]::WriteAllText($rootPointer, $idaRoot, (New-Object Text.UTF8Encoding $false))
+                Write-Ok "已登记 IDA 安装目录：$rootPointer"
+            }
+            # 无界面 idalib 模式：不弹 IDA 窗口、不需要点插件；引擎自带 worker 管理。
+            $wheel = Get-ChildItem -LiteralPath (Join-Path $idaRoot 'idalib/python') -Filter 'idapro-*.whl' -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($wheel) {
+                $probe = & $script:KettuPython -c 'import idapro' 2>$null
+                if ($LASTEXITCODE -ne 0) {
+                    if ($SkipDeps) {
+                        Write-Warn '缺 idapro（idalib 轮子），已跳过安装（-SkipDeps）'
+                    } else {
+                        Write-Info '安装 idalib 的 idapro 轮子...'
+                        & $script:KettuPython -m pip install --quiet $wheel.FullName 2>&1 | ForEach-Object { Write-Info $_ }
                     }
                 }
-            } catch {
-                Write-Warn "IDA MCP 配置生成失败：$($_.Exception.Message)"
-            } finally {
-                $env:SEEP_AGENT_DIR = $savedAgent
-                Remove-Item -LiteralPath $tmpAgent -Recurse -Force -ErrorAction SilentlyContinue
             }
+            $services['seep-ida'] = [ordered]@{
+                command = $script:KettuPython
+                args    = @('-m', 'ida_pro_mcp.idalib_supervisor', '--stdio')
+                env     = [ordered]@{ SEEP_IDA_DIR = $idaRoot }
+            }
+            Write-Ok 'seep-ida：idalib 无界面模式（idb_open 即用，无需打开 IDA）'
         } else {
             Write-Info '未检测到 IDA（SEEP_IDA_ROOT / -IdaRoot 未设置或目录无 ida.exe），跳过 seep-ida'
         }
