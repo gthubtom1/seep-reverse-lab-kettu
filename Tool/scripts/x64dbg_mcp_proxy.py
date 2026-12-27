@@ -84,6 +84,13 @@ def forward(url, token, payload):
 
 
 def main():
+    # MCP stdio 以 UTF-8 传输；Windows 控制台默认 GBK，会因 © 等字符写失败。
+    try:
+        sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+        sys.stderr.reconfigure(encoding='utf-8', errors='replace')
+    except (AttributeError, ValueError):
+        pass
+
     url, token = endpoint()
     ensure_started(url, token)
     for line in sys.stdin:

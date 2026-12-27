@@ -89,6 +89,13 @@ def forward(payload):
 
 
 def main():
+    # MCP stdio 以 UTF-8 传输；Windows 控制台默认 GBK，会因 © 等字符写失败。
+    try:
+        sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+        sys.stderr.reconfigure(encoding='utf-8', errors='replace')
+    except (AttributeError, ValueError):
+        pass
+
     ensure()
     for line in sys.stdin:
         line = line.strip()
