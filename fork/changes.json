@@ -1795,6 +1795,33 @@
         "method": "first-add"
       },
       "remove_when": "工具安装改为宿主统一托管，或 MCP 套件由上游提供时。"
+    },
+    {
+      "id": "DEBUGGER-MCP",
+      "purpose": "Ghidra / x64dbg 两个 MCP 的接入：ghidra_mcp.py 按目标起 pyghidra-mcp；x64dbg_start.py 远程拉起调试器并等 9094 就绪；x64dbg-autostart.ps1 注册登录自启，供手机端会话直接连上。",
+      "owner": "fork 维护者",
+      "paths": [
+        "Tool/scripts/ghidra_mcp.py",
+        "Tool/scripts/x64dbg_start.py",
+        "setup/x64dbg-autostart.ps1"
+      ],
+      "upstream_dependencies": [
+        {
+          "path": "setup/tool-registry.json",
+          "kind": "file",
+          "trigger": "ghidra/x64dbg 条目探测路径变化时复核"
+        }
+      ],
+      "acceptance": [
+        "python Tool/scripts/ghidra_mcp.py <bin> 能起 pyghidra-mcp（stdio）。",
+        "python Tool/scripts/x64dbg_start.py --target <exe> 返回 {\"ok\":true,\"port\":9094}，且 9094 仅监听 127.0.0.1。",
+        "x64dbg 插件 initialize 与 tools/list 成功（80 工具，含 LoadBinary/AttachProcess）。",
+        "x64dbg-autostart.ps1 -Action register/status/remove 均可重复执行。"
+      ],
+      "introduction": {
+        "method": "first-add"
+      },
+      "remove_when": "宿主自带调试器 MCP，或改为纯 GUI 驱动时。"
     }
   ]
 }
