@@ -1,0 +1,43 @@
+#!/usr/bin/env python3
+"""按目标启动 Ghidra MCP（pyghidra-mcp，stdio）。
+
+目标路径来自（按顺序）：
+  1) 命令行参数：ghidra_mcp.py <binary>
+  2) 环境变量 SEEP_GHIDRA_TARGET
+  3) 固定文件 <SEEP_TOOLS_DIR>/ghidra_target.txt
+
+用法（Bot/人工）：
+  1. 把目标路径写进 ghidra_target.txt（或设 SEEP_GHIDRA_TARGET）
+  2. 新开一个会话（MCP 在会话启动时握手）
+"""
+import os
+import sys
+
+TOOLS = os.environ.get('SEEP_TOOLS_DIR') or ('D:/Tools' if os.name == 'nt' else os.path.expanduser('~/tools'))
+
+
+def target():
+    if len(sys.argv) > 1:
+        return sys.argv[1]
+    env = os.environ.get('SEEP_GHIDRA_TARGET')
+    if env:
+        return env
+    pointer = os.path.join(TOOLS, 'ghidra_target.txt')
+    if os.path.isfile(pointer):
+        value = open(pointer, encoding='utf-8-sig').read().strip()
+        if value:
+            return value
+    return None
+
+
+path = target()
+if not path or not os.path.exists(path):
+    sys.stderr.write('ghidra-mcp: 未找到目标。请用参数、SEEP_GHIDRA_TARGET，或把路径写进 %s\n'
+                     % os.path.join(TOOLS, 'ghidra_target.txt'))
+    raise SystemExit(2)
+
+os.environ.setdefault('GHIDRA_INSTALL_DIR', 'D:/Tools/Ghidra')
+project = os.path.join(TOOLS, 'ghidra-projects')
+os.makedirs(project, exist_ok=True)
+os.execv(sys.executable, [sys.executable, '-m', 'pyghidra_mcp', '--transport', 'stdio',
+                          '--project-path', project, path])
