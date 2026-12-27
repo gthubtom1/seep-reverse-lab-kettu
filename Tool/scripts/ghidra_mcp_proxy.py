@@ -47,9 +47,18 @@ def ensure():
     return False
 
 
+SESSION = {}
+
+
 def forward(payload):
-    req = urllib.request.Request(URL, data=payload, headers=HEADERS)
+    headers = dict(HEADERS)
+    if SESSION.get('id'):
+        headers['Mcp-Session-Id'] = SESSION['id']
+    req = urllib.request.Request(URL, data=payload, headers=headers)
     with urllib.request.urlopen(req, timeout=600) as resp:
+        sid = resp.headers.get('Mcp-Session-Id')
+        if sid:
+            SESSION['id'] = sid
         ctype = resp.headers.get('Content-Type', '')
         body = resp.read().decode('utf-8', 'replace')
     if 'text/event-stream' in ctype or body.lstrip().startswith('event:'):
