@@ -23,7 +23,24 @@ _env_tools = os.environ.get('SEEP_TOOLS_DIR')
 # 指向不存在的目录时回退到默认工具仓，避免 MCP 直接连不上。
 TOOLS = _env_tools if (_env_tools and os.path.isdir(_env_tools)) else \
     ('D:/Tools' if os.name == 'nt' else os.path.expanduser('~/tools'))
-CONFIG = os.path.join(TOOLS, 'x64dbg', 'release', 'x64', 'mcp_config.json')
+def _candidates():
+    env = os.environ.get('SEEP_TOOLS_DIR')
+    default = 'D:/Tools' if os.name == 'nt' else os.path.expanduser('~/tools')
+    return [d for d in (env, default) if d]
+
+
+def tool_file(name):
+    for d in _candidates():
+        p = os.path.join(d, name)
+        if os.path.isfile(p):
+            return p
+    return None
+
+
+CONFIG = next((os.path.join(d, 'x64dbg', 'release', 'x64', 'mcp_config.json')
+                for d in _candidates()
+                if os.path.isfile(os.path.join(d, 'x64dbg', 'release', 'x64', 'mcp_config.json'))),
+               os.path.join(TOOLS, 'x64dbg', 'release', 'x64', 'mcp_config.json'))
 LAUNCHER = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'x64dbg_start.py')
 
 

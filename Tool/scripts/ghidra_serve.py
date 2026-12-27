@@ -24,14 +24,28 @@ TOOLS = _env_tools if (_env_tools and os.path.isdir(_env_tools)) else \
     ('D:/Tools' if os.name == 'nt' else os.path.expanduser('~/tools'))
 
 
+def _candidates():
+    env = os.environ.get('SEEP_TOOLS_DIR')
+    default = 'D:/Tools' if os.name == 'nt' else os.path.expanduser('~/tools')
+    return [d for d in (env, default) if d]
+
+
+def tool_file(name):
+    for d in _candidates():
+        p = os.path.join(d, name)
+        if os.path.isfile(p):
+            return p
+    return None
+
+
 def target(explicit):
     if explicit:
         return explicit
     env = os.environ.get('SEEP_GHIDRA_TARGET')
     if env:
         return env
-    pointer = os.path.join(TOOLS, 'ghidra_target.txt')
-    if os.path.isfile(pointer):
+    pointer = tool_file('ghidra_target.txt')
+    if pointer:
         value = open(pointer, encoding='utf-8-sig').read().strip()
         if value:
             return value

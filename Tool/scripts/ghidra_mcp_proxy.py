@@ -23,12 +23,26 @@ SERVE = os.path.join(HERE, 'ghidra_serve.py')
 BASE_PORT = int(os.environ.get('SEEP_GHIDRA_MCP_PORT') or 8000)
 
 
+def _candidates():
+    env = os.environ.get('SEEP_TOOLS_DIR')
+    default = 'D:/Tools' if os.name == 'nt' else os.path.expanduser('~/tools')
+    return [d for d in (env, default) if d]
+
+
+def tool_file(name):
+    for d in _candidates():
+        p = os.path.join(d, name)
+        if os.path.isfile(p):
+            return p
+    return None
+
+
 def target_path():
     env = os.environ.get('SEEP_GHIDRA_TARGET')
     if env:
         return env
-    pointer = os.path.join(TOOLS, 'ghidra_target.txt')
-    if os.path.isfile(pointer):
+    pointer = tool_file('ghidra_target.txt')
+    if pointer:
         return open(pointer, encoding='utf-8-sig').read().strip()
     return None
 
