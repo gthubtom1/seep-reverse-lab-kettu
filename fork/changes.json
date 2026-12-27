@@ -1734,6 +1734,36 @@
         "method": "first-change"
       },
       "remove_when": "本 fork 停止维护并回归上游时。"
+    },
+    {
+      "id": "TOOL-REQUIREMENTS",
+      "purpose": "外部工具清单与缺件报告：tool-registry 增补 adb/ghidra/x64dbg/ilspycmd/binwalk/mitmdump/burp/pe-bear/die/imhex/npcap，并新增 check-requirements.py 按注册表解析、输出带序号的缺件清单（免费/付费分开）。",
+      "owner": "fork 维护者",
+      "paths": [
+        "setup/tool-registry.json",
+        "setup/check-requirements.py"
+      ],
+      "upstream_dependencies": [
+        {
+          "path": "Tool/mcp/seep_mcp_server.py",
+          "kind": "file",
+          "trigger": "seep_status 读取同一份注册表，字段变化需复核"
+        },
+        {
+          "path": "setup/resolve-tools.ps1",
+          "kind": "file",
+          "trigger": "解析顺序/状态含义变化时同步"
+        }
+      ],
+      "acceptance": [
+        "python -I -B setup/check-requirements.py 退出 0 并列出缺件（或\"没有缺件\"）。",
+        "新增条目只加字段，不改已有条目的解析顺序与状态语义。",
+        "安装器结尾调用该脚本并把报告写到 <state>/requirements-report.json。"
+      ],
+      "introduction": {
+        "method": "first-change"
+      },
+      "remove_when": "外部工具改为完全由宿主托管，或注册表被上游统一维护时。"
     }
   ]
 }

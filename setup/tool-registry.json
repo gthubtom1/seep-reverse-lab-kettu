@@ -471,6 +471,244 @@
       },
       "expect": "PowerShell 7+",
       "fix": "Linux: apt install powershell / brew install powershell；Windows 无需安装（仅在 Unix 上才判为必需）"
+    },
+    {
+      "id": "adb",
+      "kind": "optional",
+      "purpose": "安卓真机/模拟器调试（platform-tools）；adb.exe",
+      "license": "free",
+      "install": {
+        "how": "winget",
+        "cmd": "winget install Google.PlatformTools",
+        "url": "https://developer.android.com/tools/releases/platform-tools",
+        "note": "解压到 <toolsDir>/platform-tools"
+      },
+      "path_names": [
+        "adb"
+      ],
+      "candidates": [
+        "{env:SEEP_TOOLS_DIR}/platform-tools/adb.exe",
+        "%LOCALAPPDATA%/Android/Sdk/platform-tools/adb.exe",
+        "D:/Tools/platform-tools/adb.exe"
+      ],
+      "verify": {
+        "kind": "exists"
+      },
+      "expect": "安卓真机/模拟器调试（platform-tools）",
+      "fix": "winget install Google.PlatformTools"
+    },
+    {
+      "id": "ghidra",
+      "kind": "optional",
+      "purpose": "免费反编译器（无 IDA 授权时的主力）；ghidraRun.bat / analyzeHeadless",
+      "license": "free",
+      "install": {
+        "how": "manual",
+        "url": "https://github.com/NationalSecurityAgency/ghidra/releases",
+        "note": "解压到 <toolsDir>/ghidra（体积约 1 GB）"
+      },
+      "env": "GHIDRA_HOME",
+      "path_names": [
+        "analyzeHeadless"
+      ],
+      "candidates": [
+        "{env:SEEP_TOOLS_DIR}/ghidra/ghidraRun.bat",
+        "{env:SEEP_TOOLS_DIR}/ghidra/support/analyzeHeadless",
+        "D:/Tools/Ghidra/ghidraRun.bat"
+      ],
+      "verify": {
+        "kind": "exists"
+      },
+      "expect": "免费反编译器（无 IDA 授权时的主力）",
+      "fix": "解压到 <toolsDir>/ghidra（体积约 1 GB）"
+    },
+    {
+      "id": "x64dbg",
+      "kind": "optional",
+      "purpose": "Windows 动态调试/内存补丁验证；x64dbg.exe",
+      "license": "free",
+      "install": {
+        "how": "manual",
+        "url": "https://x64dbg.com/",
+        "note": "解压到 <toolsDir>/x64dbg"
+      },
+      "path_names": [
+        "x64dbg"
+      ],
+      "candidates": [
+        "{env:SEEP_TOOLS_DIR}/x64dbg/x64dbg.exe",
+        "{env:SEEP_TOOLS_DIR}/x64dbg/release/x64/x64dbg.exe",
+        "D:/Tools/x64dbg/x64dbg.exe"
+      ],
+      "verify": {
+        "kind": "exists"
+      },
+      "expect": "Windows 动态调试/内存补丁验证",
+      "fix": "解压到 <toolsDir>/x64dbg"
+    },
+    {
+      "id": "ilspycmd",
+      "kind": "optional",
+      "purpose": ".NET 反编译命令行（dnSpy 的 MIT 替代）；ilspycmd",
+      "license": "free",
+      "install": {
+        "how": "dotnet-tool",
+        "cmd": "dotnet tool install -g ilspycmd"
+      },
+      "path_names": [
+        "ilspycmd"
+      ],
+      "candidates": [
+        "~/.dotnet/tools/ilspycmd.exe"
+      ],
+      "verify": {
+        "kind": "exists"
+      },
+      "expect": ".NET 反编译命令行（dnSpy 的 MIT 替代）",
+      "fix": "dotnet tool install -g ilspycmd"
+    },
+    {
+      "id": "binwalk",
+      "kind": "optional",
+      "purpose": "固件/镜像拆包；binwalk",
+      "license": "free",
+      "install": {
+        "how": "pip",
+        "cmd": "pip install binwalk"
+      },
+      "path_names": [
+        "binwalk"
+      ],
+      "candidates": [
+        "~/.cargo/bin/binwalk.exe"
+      ],
+      "verify": {
+        "kind": "exists"
+      },
+      "expect": "固件/镜像拆包",
+      "fix": "pip install binwalk"
+    },
+    {
+      "id": "mitmdump",
+      "kind": "optional",
+      "purpose": "HTTP 代理抓包（仅对无 pinning/无代理检测的目标有用）；mitmdump",
+      "license": "free",
+      "install": {
+        "how": "pip",
+        "cmd": "pip install mitmproxy",
+        "note": "默认不要开；先确认目标没有 TLS pinning 与代理检测"
+      },
+      "path_names": [
+        "mitmdump"
+      ],
+      "candidates": [
+        "~/.pi/agent/seep-venv/Scripts/mitmdump.exe"
+      ],
+      "verify": {
+        "kind": "exists"
+      },
+      "expect": "HTTP 代理抓包（仅对无 pinning/无代理检测的目标有用）",
+      "fix": "pip install mitmproxy"
+    },
+    {
+      "id": "burp",
+      "kind": "optional",
+      "purpose": "Burp Suite（授权型 HTTP 拦截/重放）；burpsuite_pro.jar",
+      "license": "paid",
+      "install": {
+        "how": "manual",
+        "url": "https://portswigger.net/burp",
+        "note": "付费授权；放到 <toolsDir>/BurpSuitePro"
+      },
+      "candidates": [
+        "{env:SEEP_TOOLS_DIR}/BurpSuitePro/burpsuite_pro.jar",
+        "{env:SEEP_TOOLS_DIR}/BurpSuitePro/burp.exe"
+      ],
+      "verify": {
+        "kind": "exists"
+      },
+      "expect": "Burp Suite（授权型 HTTP 拦截/重放）",
+      "fix": "付费授权；放到 <toolsDir>/BurpSuitePro"
+    },
+    {
+      "id": "pe-bear",
+      "kind": "optional",
+      "purpose": "PE 结构与区段查看（GUI）；PE-bear.exe",
+      "license": "free",
+      "install": {
+        "how": "manual",
+        "url": "https://github.com/hasherezade/pe-bear/releases",
+        "note": "解压到 <toolsDir>/PE-bear"
+      },
+      "candidates": [
+        "{env:SEEP_TOOLS_DIR}/PE-bear/PE-bear.exe",
+        "D:/Tools/PE-bear/PE-bear.exe"
+      ],
+      "verify": {
+        "kind": "exists"
+      },
+      "expect": "PE 结构与区段查看（GUI）",
+      "fix": "解压到 <toolsDir>/PE-bear"
+    },
+    {
+      "id": "die",
+      "kind": "optional",
+      "purpose": "Detect It Easy 查壳/编译器指纹；die.exe",
+      "license": "free",
+      "install": {
+        "how": "manual",
+        "url": "https://github.com/horsicq/Detect-It-Easy/releases",
+        "note": "解压到 <toolsDir>/DIE"
+      },
+      "candidates": [
+        "{env:SEEP_TOOLS_DIR}/DIE/die.exe",
+        "D:/Tools/DIE/die.exe"
+      ],
+      "verify": {
+        "kind": "exists"
+      },
+      "expect": "Detect It Easy 查壳/编译器指纹",
+      "fix": "解压到 <toolsDir>/DIE"
+    },
+    {
+      "id": "imhex",
+      "kind": "optional",
+      "purpose": "十六进制编辑器（GUI）；imhex.exe",
+      "license": "free",
+      "install": {
+        "how": "manual",
+        "url": "https://github.com/WerWolv/ImHex/releases",
+        "note": "解压到 <toolsDir>/ImHex"
+      },
+      "candidates": [
+        "{env:SEEP_TOOLS_DIR}/ImHex/imhex.exe",
+        "D:/Tools/ImHex/imhex.exe"
+      ],
+      "verify": {
+        "kind": "exists"
+      },
+      "expect": "十六进制编辑器（GUI）",
+      "fix": "解压到 <toolsDir>/ImHex"
+    },
+    {
+      "id": "npcap",
+      "kind": "optional",
+      "purpose": "抓包驱动（Fiddler/Wireshark 依赖）",
+      "license": "free",
+      "install": {
+        "how": "manual",
+        "url": "https://npcap.com/",
+        "note": "安装系统驱动"
+      },
+      "candidates": [
+        "%ProgramFiles%/Npcap",
+        "{env:SEEP_TOOLS_DIR}/Npcap"
+      ],
+      "verify": {
+        "kind": "exists"
+      },
+      "expect": "抓包驱动（Fiddler/Wireshark 依赖）",
+      "fix": "安装系统驱动"
     }
   ]
 }

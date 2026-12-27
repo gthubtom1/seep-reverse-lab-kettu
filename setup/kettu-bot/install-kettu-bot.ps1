@@ -544,3 +544,20 @@ Write-Host $serviceStatus
 Write-Host "MCP 登记配置:   $addMcpPath"
 Write-Host "后续清单:       $nextPath"
 Write-Host "安装摘要:       $summaryPath"
+
+# 固定外部工具目录：所有手工安装的 CLI 都往这里放，换机时只需登记同一目录。
+if (-not $env:SEEP_TOOLS_DIR -or [string]::IsNullOrWhiteSpace($env:SEEP_TOOLS_DIR)) {
+    $defaultTools = if ($env:OS -eq 'Windows_NT') { 'D:/Tools' } else { (Join-Path $HOME 'tools') }
+    $env:SEEP_TOOLS_DIR = $defaultTools
+    try { [Environment]::SetEnvironmentVariable('SEEP_TOOLS_DIR', $defaultTools, 'User') } catch { }
+    Write-Info "外部工具目录（已写入用户环境）: $defaultTools"
+} else {
+    Write-Info "外部工具目录: $env:SEEP_TOOLS_DIR"
+}
+
+# 外部工具缺件清单：按 setup/tool-registry.json 解析，列出「还缺什么 + 免费/付费 + 装法」。
+Write-Step '外部工具缺件清单（按 tool-registry 解析）'
+$requirementsReport = Join-Path $StateDir 'requirements-report.json'
+& $script:KettuPython -I -B (Join-Path $Repo 'setup/check-requirements.py') --repo $Repo --write $requirementsReport 2>&1 |
+    ForEach-Object { Write-Host "   $_" }
+Write-Host "缺件报告:     $requirementsReport"
