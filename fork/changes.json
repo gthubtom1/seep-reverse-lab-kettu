@@ -1960,6 +1960,30 @@
         "method": "first-add"
       },
       "remove_when": "插件改为由上游发布或宿主直接内置时。"
+    },
+    {
+      "id": "FORK-AGENT-RUNBOOK",
+      "purpose": "给智能体的换机装机契约：探测决策表、机器无关参数、Kettu 登记与验收顺序；换机不需要与 AI 反复沟通路径。",
+      "owner": "fork 维护者",
+      "paths": [
+        "INSTALL-AGENT.md"
+      ],
+      "upstream_dependencies": [
+        {
+          "path": "setup/kettu-bot/install-kettu-bot.ps1",
+          "kind": "file",
+          "trigger": "安装参数或探测逻辑变化时同步"
+        }
+      ],
+      "acceptance": [
+        "文档只出现占位路径，不把 D:\\Seep-Deploy / D:/Tools 写成唯一路径。",
+        "每个探测结果都有明确动作（装/跳过），不要求用户回答。",
+        "验收段落给出命令与期望退出码。"
+      ],
+      "introduction": {
+        "method": "first-add"
+      },
+      "remove_when": "上游提供等价的机器无关安装器与自检时。"
     }
   ]
 }

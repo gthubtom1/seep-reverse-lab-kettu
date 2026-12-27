@@ -1,6 +1,7 @@
 # SEEP Reverse Lab — Kettu Bot（轻量版）
 
 > 当前是否已部署、如何从零重装、文档地图，先看仓库根 `fork/STATUS.md`。
+> **换机/新电脑由智能体安装时，读 `INSTALL-AGENT.md`（机器无关的装机契约），不要照本文件的固定盘符。**
 
 ## 先确认 Bot 和安装路线
 

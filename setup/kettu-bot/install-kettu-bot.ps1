@@ -18,6 +18,7 @@ param(
     [string]$StateRoot = '',
     [ValidateNotNullOrEmpty()][string]$Python = '',
     [string]$IdaRoot = '',
+    [string]$ToolsDir = '',
     [switch]$SkipDeps,
     [switch]$SkipSkills,
     [switch]$SkipIda,
@@ -34,8 +35,12 @@ function Write-Step([string]$Message) { Write-Host "`n>>> $Message" -ForegroundC
 
 $Repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
 
-# 工具仓默认值必须在套件探测之前确定，否则 {tools} 会展开成空串。
-if (-not $env:SEEP_TOOLS_DIR -or [string]::IsNullOrWhiteSpace($env:SEEP_TOOLS_DIR)) {
+# 工具仓：-ToolsDir 优先，其次 SEEP_TOOLS_DIR，最后平台默认。必须在套件探测之前确定，
+# 否则 mcp-kit 的 {tools} 会展开成空串。
+if (-not [string]::IsNullOrWhiteSpace($ToolsDir)) {
+    $env:SEEP_TOOLS_DIR = (Resolve-Path -LiteralPath $ToolsDir -ErrorAction Stop).Path
+    try { [Environment]::SetEnvironmentVariable('SEEP_TOOLS_DIR', $env:SEEP_TOOLS_DIR, 'User') } catch { }
+} elseif (-not $env:SEEP_TOOLS_DIR -or [string]::IsNullOrWhiteSpace($env:SEEP_TOOLS_DIR)) {
     $env:SEEP_TOOLS_DIR = if ($env:OS -eq 'Windows_NT') { 'D:/Tools' } else { (Join-Path $HOME 'tools') }
     try { [Environment]::SetEnvironmentVariable('SEEP_TOOLS_DIR', $env:SEEP_TOOLS_DIR, 'User') } catch { }
 }
@@ -386,6 +391,37 @@ function Get-KettuMcpServices {
 
     if (-not $SkipIda) {
         $idaRoot = if (-not [string]::IsNullOrWhiteSpace($IdaRoot)) { $IdaRoot } else { $env:SEEP_IDA_ROOT }
+        if ([string]::IsNullOrWhiteSpace($idaRoot)) {
+            # 换机时没人会手填路径：先看 PATH，再扫常见安装位，最后才放弃。
+            $probe = @()
+            foreach ($exe in @('ida64.exe', 'ida.exe')) {
+                $cmd = Get-Command $exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+                if ($cmd) { $probe += (Split-Path -Parent $cmd.Source) }
+            }
+            $probe += @(
+                (Join-Path $env:SEEP_TOOLS_DIR 'disasm'),
+                (Join-Path $env:SEEP_TOOLS_DIR 'IDA Pro 9.3'),
+                (Join-Path $env:SEEP_TOOLS_DIR 'IDA'),
+                'C:\Program Files\IDA Professional 9.3',
+                'C:\Program Files\IDA Pro 9.3',
+                'C:\Program Files (x86)\IDA Pro 9.3',
+                'C:\Program Files\IDA Pro 8.4',
+                'C:\Program Files\IDA 9.3'
+            )
+            foreach ($base in $probe) {
+                if ([string]::IsNullOrWhiteSpace($base) -or -not (Test-Path -LiteralPath $base)) { continue }
+                if ((Test-Path -LiteralPath (Join-Path $base 'ida.exe')) -or (Test-Path -LiteralPath (Join-Path $base 'ida64.exe'))) {
+                    $idaRoot = $base; break
+                }
+                if (Test-Path -LiteralPath $base -PathType Container) {
+                    $sub = Get-ChildItem -LiteralPath $base -Directory -ErrorAction SilentlyContinue |
+                           Where-Object { (Test-Path -LiteralPath (Join-Path $_.FullName 'ida.exe')) -or (Test-Path -LiteralPath (Join-Path $_.FullName 'ida64.exe')) } |
+                           Select-Object -First 1
+                    if ($sub) { $idaRoot = $sub.FullName; break }
+                }
+            }
+            if (-not [string]::IsNullOrWhiteSpace($idaRoot)) { Write-Info "自动探测到 IDA：$idaRoot" }
+        }
         if (-not [string]::IsNullOrWhiteSpace($idaRoot) -and
             ((Test-Path -LiteralPath (Join-Path $idaRoot 'ida.exe')) -or (Test-Path -LiteralPath (Join-Path $idaRoot 'ida64.exe'))) ) {
             Write-Info "检测到 IDA：$idaRoot"
