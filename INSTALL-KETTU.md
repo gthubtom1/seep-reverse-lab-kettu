@@ -27,6 +27,8 @@
 | 4 | `powershell -NoProfile -ExecutionPolicy Bypass -File ./setup/kettu-bot/sync-role.ps1 -BotHandle seep-orig`。脚本写不了 `bots` 目录时，改用 `-PrintRole` 输出角色正文，整段粘贴到 Bot 的角色说明框。 |
 | 5 | 验收：`python -IB fork/accept.py` 退出 0（源码层）；`python -I <agent>/seep-inventory/tool_inventory.py --data-root <agent> list` 有 `radare2`/`jadx`/`apktool`；新开一个会话确认技能与 MCP 可见。 |
 
+**套件说明（6 个 MCP 的来源）**：安装器探测到 Ghidra / x64dbg 目录后，自动把 `ghidra`、`x64dbg` 并入服务清单（Pi 的 `mcp.json` 与 Kettu 的 add 文件同源）。x64dbg 的 MCP 插件随仓库分发（`Tool/mcp/Tool/safe/x64dbg-mcp/`），安装器会复制到 `x64dbg\release\x64\plugins\`、生成回环配置并注册登录自启；Ghidra 首次使用前把目标路径写进 `D:\Tools\ghidra_target.txt`，**换目标后新开会话**（服务按目标分端口，不会串旧目标）。
+
 不需要联网的说明只对仓库内已有归档成立：`Tool/mcp/Tool/safe/*` 下的 `node_modules.zip`、`venv.zip` 与各 jar 已随仓库提交，安装器校验后直接解压并就地构建。
 
 ### 从旧部署升级：同名文件不会被自动接管

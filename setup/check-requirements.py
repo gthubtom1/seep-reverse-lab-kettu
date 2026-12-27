@@ -122,7 +122,7 @@ def main(argv=None):
         print(json.dumps(report, ensure_ascii=False, indent=2))
     else:
         print('工具目录: %s' % report['tools_dir'])
-        print('已装: %s' % ('、'.join(report['ready']) or '（无）'))
+        print('已找到（可运行性未验证）: %s' % ('、'.join(report['ready']) or '（无）'))
         missing = [r for r in rows if r['state'] == 'MISSING']
         if not missing:
             print('\n✔ 没有缺件。')

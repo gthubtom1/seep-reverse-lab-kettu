@@ -33,6 +33,12 @@ function Write-Info([string]$Message) { Write-Host "    [..] $Message" -Foregrou
 function Write-Step([string]$Message) { Write-Host "`n>>> $Message" -ForegroundColor Cyan }
 
 $Repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
+
+# 工具仓默认值必须在套件探测之前确定，否则 {tools} 会展开成空串。
+if (-not $env:SEEP_TOOLS_DIR -or [string]::IsNullOrWhiteSpace($env:SEEP_TOOLS_DIR)) {
+    $env:SEEP_TOOLS_DIR = if ($env:OS -eq 'Windows_NT') { 'D:/Tools' } else { (Join-Path $HOME 'tools') }
+    try { [Environment]::SetEnvironmentVariable('SEEP_TOOLS_DIR', $env:SEEP_TOOLS_DIR, 'User') } catch { }
+}
 if (-not $PSBoundParameters.ContainsKey('AgentDir')) {
     $AgentDir = if ($env:SEEP_AGENT_DIR) { $env:SEEP_AGENT_DIR }
                 elseif ($env:PI_CODING_AGENT_DIR) { $env:PI_CODING_AGENT_DIR }
@@ -424,6 +430,31 @@ function Get-KettuMcpServices {
             foreach ($a in $entry.args) { $argsList += (Join-Path $Repo $a) }
             $services[$entry.id] = [ordered]@{ command = $script:KettuPython; args = $argsList }
             Write-Ok "套件 $($entry.id)：已并入服务清单"
+
+            if ($entry.id -eq 'x64dbg') {
+                $x64dir = Join-Path $env:SEEP_TOOLS_DIR 'x64dbg/release/x64'
+                $plugins = Join-Path $x64dir 'plugins'
+                New-Item -ItemType Directory -Path $plugins -Force | Out-Null
+                $vendored = Join-Path $Repo 'Tool/mcp/Tool/safe/x64dbg-mcp/x64dbg-MCP-Server.dp64'
+                $installed = Join-Path $plugins 'x64dbg-MCP-Server.dp64'
+                if ((Test-Path -LiteralPath $vendored) -and -not (Test-Path -LiteralPath $installed)) {
+                    Copy-Item -LiteralPath $vendored -Destination $installed -Force
+                    Write-Ok 'x64dbg MCP 插件已部署'
+                } elseif (Test-Path -LiteralPath $installed) {
+                    Write-Info 'x64dbg MCP 插件已存在，保留现有版本'
+                }
+                $cfg = Join-Path $x64dir 'mcp_config.json'
+                if (-not (Test-Path -LiteralPath $cfg)) {
+                    $token = [guid]::NewGuid().ToString('N')
+                    $payload = [ordered]@{ IpAddress = '127.0.0.1'; Port = 9094; AutoStart = $true; AuthToken = $token }
+                    [IO.File]::WriteAllText($cfg, (ConvertTo-Json -InputObject $payload -Compress), (New-Object Text.UTF8Encoding $false))
+                    Write-Ok 'x64dbg MCP 配置已生成（回环 + 随机 token）'
+                }
+                $autostart = Join-Path $Repo 'setup/x64dbg-autostart.ps1'
+                if (Test-Path -LiteralPath $autostart) {
+                    & powershell -NoProfile -ExecutionPolicy Bypass -File $autostart -Action register -Python $script:KettuPython 2>&1 | ForEach-Object { Write-Info $_ }
+                }
+            }
         }
     }
 
@@ -588,15 +619,7 @@ if ((Test-Path -LiteralPath $smoke) -and $script:KettuMcpReady) {
     }
 }
 
-# 固定外部工具目录：所有手工安装的 CLI 都往这里放，换机时只需登记同一目录。
-if (-not $env:SEEP_TOOLS_DIR -or [string]::IsNullOrWhiteSpace($env:SEEP_TOOLS_DIR)) {
-    $defaultTools = if ($env:OS -eq 'Windows_NT') { 'D:/Tools' } else { (Join-Path $HOME 'tools') }
-    $env:SEEP_TOOLS_DIR = $defaultTools
-    try { [Environment]::SetEnvironmentVariable('SEEP_TOOLS_DIR', $defaultTools, 'User') } catch { }
-    Write-Info "外部工具目录（已写入用户环境）: $defaultTools"
-} else {
-    Write-Info "外部工具目录: $env:SEEP_TOOLS_DIR"
-}
+Write-Info "外部工具目录: $env:SEEP_TOOLS_DIR"
 
 # 外部工具缺件清单：按 setup/tool-registry.json 解析，列出「还缺什么 + 免费/付费 + 装法」。
 Write-Step '外部工具缺件清单（按 tool-registry 解析）'

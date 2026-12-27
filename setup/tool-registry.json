@@ -985,6 +985,27 @@
       },
       "expect": "规则扫描（特征/样本分类）",
       "fix": "pip install yara-python"
+    },
+    {
+      "id": "pyghidra-mcp",
+      "kind": "optional",
+      "license": "free",
+      "tags": [
+        "ghidra",
+        "python"
+      ],
+      "purpose": "Ghidra MCP 服务端（headless，pyghidra 驱动）",
+      "install": {
+        "how": "pip",
+        "pkg": "pyghidra-mcp",
+        "cmd": "pip install pyghidra-mcp"
+      },
+      "verify": {
+        "kind": "python-import",
+        "arg": "pyghidra_mcp"
+      },
+      "expect": "pyghidra_mcp 可导入",
+      "fix": "pip install pyghidra-mcp"
     }
   ]
 }

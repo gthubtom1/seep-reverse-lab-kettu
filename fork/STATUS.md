@@ -32,7 +32,7 @@
 | 离线验收 | `python -IB fork/accept.py` → **退出 0，16 组 384 项** |
 | 台账 | `python -IB fork/check.py --local HEAD --json` → 退出 10（仅本地清点），0 漏登 |
 | 外部工具仓 | `SEEP_TOOLS_DIR = D:\Tools`（注册表 40 项；仅 burp 付费未装） |
-| MCP 套件 | `ghidra`（20 工具）与 `x64dbg`（80 工具）已连通；安装器已按 `setup/mcp-kit.json` 探测并入（Pi 与 Kettu 配置文件同源）；Kettu 库注册需一次 `add_mcp_server`（安装器无 API） |
+| MCP 套件 | `ghidra`（20 工具）与 `x64dbg`（80 工具）已连通；安装器已按 `setup/mcp-kit.json` 探测并入（Pi 与 Kettu 配置文件同源）；x64dbg 插件随仓库分发并自动部署；Kettu 库注册需一次 `add_mcp_server`（安装器无 API） |
 | 定制档案技能 | `custom-fork-dossier` 随安装分发；档案固定放 `<目标>/_seep_analysis/dossier` |
 | 本机部署 | Pi `~/.pi/agent`（AGENTS/seep-system/extensions/库存齐，收据 19 条）；共享技能 20 个；Kettu 库 6 条服务 + agent-desktop |
 
@@ -75,7 +75,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File ./setup/verify.ps1   # 工�
 | --- | --- | --- |
 | `INSTALL-KETTU.md` = `setup/kettu-bot/README.md`（字节一致） | **现状**：五步换机、参数、验收、旧部署升级、恢复 | 安装/换机/排查 |
 | `fork/README.md` | **现状**：台账与合并前比对的做法 | 跟随上游 |
-| `fork/changes.json` | **现状**：56 个编号、87 条路径（截至本文），每个改动的目的/归属/退役条件 | 想知道“我们改了什么” |
+| `fork/changes.json` | **现状**：57 个编号、89 条路径（截至本文），每个改动的目的/归属/退役条件 | 想知道“我们改了什么” |
 | `fork/history/V11-DELIVERY.md` | **现状**：C1–C6 实测证据、未测项、回退方式 | 验收/回退 |
 | `fork/history/V10-local.md` | **历史**：V10 候选的“不予签收”结论（当时缺 #09） | 只作历史；#09 已在 V11 修好 |
 | `fork/history/HANDOFF.template.md` | 模板 | 写新交接时用 |

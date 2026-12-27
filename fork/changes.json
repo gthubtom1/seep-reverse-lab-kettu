@@ -1935,6 +1935,31 @@
         "method": "first-change"
       },
       "remove_when": "上游自带等价忽略规则时。"
+    },
+    {
+      "id": "X64DBG-PLUGIN",
+      "purpose": "把 x64dbg 的 MCP 插件（原生 Zig，2.2MB）随仓库分发，安装器检测到 x64dbg 就复制到 plugins 并生成回环配置、注册登录自启；换机不再依赖手工装插件。",
+      "owner": "fork 维护者",
+      "paths": [
+        "Tool/mcp/Tool/safe/x64dbg-mcp/x64dbg-MCP-Server.dp64",
+        "Tool/mcp/Tool/safe/x64dbg-mcp/ORIGIN.md"
+      ],
+      "upstream_dependencies": [
+        {
+          "path": "setup/mcp-kit.json",
+          "kind": "file",
+          "trigger": "套件探测/部署流程变化时复核"
+        }
+      ],
+      "acceptance": [
+        "安装器在 x64dbg 存在时复制插件到 release/x64/plugins，且不覆盖已有同名文件。",
+        "mcp_config.json 缺失时生成 127.0.0.1 + 随机 token + AutoStart。",
+        "登录自启任务 Seep-x64dbg-mcp 注册成功（可重复）。"
+      ],
+      "introduction": {
+        "method": "first-add"
+      },
+      "remove_when": "插件改为由上游发布或宿主直接内置时。"
     }
   ]
 }
