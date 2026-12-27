@@ -18,7 +18,11 @@ import time
 import urllib.error
 import urllib.request
 
-TOOLS = os.environ.get('SEEP_TOOLS_DIR') or ('D:/Tools' if os.name == 'nt' else os.path.expanduser('~/tools'))
+_env_tools = os.environ.get('SEEP_TOOLS_DIR')
+# 宿主进程可能带着过期的环境变量（例如安装器测试留下的临时目录）启动；
+# 指向不存在的目录时回退到默认工具仓，避免 MCP 直接连不上。
+TOOLS = _env_tools if (_env_tools and os.path.isdir(_env_tools)) else \
+    ('D:/Tools' if os.name == 'nt' else os.path.expanduser('~/tools'))
 CONFIG = os.path.join(TOOLS, 'x64dbg', 'release', 'x64', 'mcp_config.json')
 LAUNCHER = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'x64dbg_start.py')
 
