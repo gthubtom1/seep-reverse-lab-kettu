@@ -1840,6 +1840,30 @@
         "method": "first-add"
       },
       "remove_when": "上游软件自带版本迁移机制，或本项目停止维护时。"
+    },
+    {
+      "id": "X64DBG-PROXY",
+      "purpose": "x64dbg MCP 的 stdio 代理：直接读 mcp_config.json 里的 token 并转发 HTTP，避免依赖宿主环境变量；端点未起时自动拉起 x64dbg。",
+      "owner": "fork 维护者",
+      "paths": [
+        "Tool/scripts/x64dbg_mcp_proxy.py"
+      ],
+      "upstream_dependencies": [
+        {
+          "path": "setup/tool-registry.json",
+          "kind": "file",
+          "trigger": "x64dbg 探测路径变化时复核"
+        }
+      ],
+      "acceptance": [
+        "echo initialize/tools/list 通过代理能得到 80 工具的 tools/list。",
+        "端点未启动时代理会尝试启动 x64dbg 并重试。",
+        "不依赖 X64DBG_MCP_TOKEN 环境变量。"
+      ],
+      "introduction": {
+        "method": "first-add"
+      },
+      "remove_when": "插件改为无需鉴权，或宿主原生支持从文件读取 header 时。"
     }
   ]
 }
