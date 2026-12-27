@@ -92,11 +92,24 @@ def download_release(entry, tools_dir):
     return 0, 'extracted to ' + target
 
 
+def _tools_default():
+    """优先级：环境变量 → 部署仓指针 .seep-tools-dir → 平台默认。"""
+    env = os.environ.get('SEEP_TOOLS_DIR')
+    if env:
+        return env
+    for root in (REPO, os.path.dirname(os.path.abspath(__file__))):
+        p = os.path.join(root, '.seep-tools-dir')
+        if os.path.isfile(p):
+            value = open(p, encoding='utf-8-sig').read().strip()
+            if value:
+                return value
+    return 'D:/Tools' if os.name == 'nt' else os.path.expanduser('~/tools')
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--repo', default=REPO)
-    ap.add_argument('--tools-dir', default=os.environ.get('SEEP_TOOLS_DIR') or (
-        'D:/Tools' if os.name == 'nt' else os.path.expanduser('~/tools')))
+    ap.add_argument('--tools-dir', default=_tools_default())
     ap.add_argument('--agent', default=os.environ.get('SEEP_AGENT_DIR') or (
         os.path.join(os.environ.get('USERPROFILE', os.path.expanduser('~')), '.pi', 'agent')))
     ap.add_argument('--missing', action='store_true', help='处理所有缺失的免费工具')
