@@ -31,6 +31,9 @@
 | 上游目标 U / 已验收基线 | 均无，`last_accepted_upstream` 保持 `null` |
 | 离线验收 | `python -IB fork/accept.py` → **退出 0，16 组 384 项** |
 | 台账 | `python -IB fork/check.py --local HEAD --json` → 退出 10（仅本地清点），0 漏登 |
+| 外部工具仓 | `SEEP_TOOLS_DIR = D:\Tools`（注册表 40 项；仅 burp 付费未装） |
+| MCP 套件 | `ghidra`（20 工具）与 `x64dbg`（80 工具）已连通；**安装器尚未自动注册这两项**（见待办） |
+| 定制档案技能 | `custom-fork-dossier` 随安装分发；档案固定放 `<目标>/_seep_analysis/dossier` |
 | 本机部署 | **无**（Pi 无 AGENTS.md/seep-system.md/extensions/库存；`~/.pi/agent/mcp.json` 只有 `magpie`；共享技能只剩用户自己的 9 项；Kettu MCP 库只有 `agent-desktop`） |
 
 ## 二、要重装：两条路线，按需要选
@@ -72,7 +75,7 @@ python -IB setup/verify.ps1      # PowerShell；工作台体检，READY/❌
 | --- | --- | --- |
 | `INSTALL-KETTU.md` = `setup/kettu-bot/README.md`（字节一致） | **现状**：五步换机、参数、验收、旧部署升级、恢复 | 安装/换机/排查 |
 | `fork/README.md` | **现状**：台账与合并前比对的做法 | 跟随上游 |
-| `fork/changes.json` | **现状**：48 个编号、73 条路径（截至本文），每个改动的目的/归属/退役条件 | 想知道“我们改了什么” |
+| `fork/changes.json` | **现状**：54 个编号、85 条路径（截至本文），每个改动的目的/归属/退役条件 | 想知道“我们改了什么” |
 | `fork/history/V11-DELIVERY.md` | **现状**：C1–C6 实测证据、未测项、回退方式 | 验收/回退 |
 | `fork/history/V10-local.md` | **历史**：V10 候选的“不予签收”结论（当时缺 #09） | 只作历史；#09 已在 V11 修好 |
 | `fork/history/HANDOFF.template.md` | 模板 | 写新交接时用 |
