@@ -38,7 +38,8 @@ def main(argv=None):
     proc = None
     try:
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, text=True)
+                                stderr=subprocess.DEVNULL, text=True,
+                                encoding='utf-8', errors='replace')
         proc.stdin.write(init)
         proc.stdin.flush()
         thread = threading.Thread(target=reader, args=(proc.stdout,), daemon=True)
