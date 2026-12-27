@@ -103,7 +103,7 @@ def main(argv=None):
     ap.add_argument('--id', action='append', default=[], help='只处理指定 id（可重复）')
     ap.add_argument('--tag', action='append', default=[], help='只处理带这些 tag 的工具')
     ap.add_argument('--apply', action='store_true', help='真正执行安装（默认只预览）')
-    ap.add_argument('--no-scan', action='store_true', help='装完不登记库存')
+    ap.add_argument('--scan', action='store_true', help='装完扫描工具目录并登记库存（默认不扫，避免把 node_modules 等噪声带进清单）')
     ap.add_argument('--json', action='store_true')
     args = ap.parse_args(argv)
 
@@ -157,7 +157,7 @@ def main(argv=None):
         results.append({'id': lip, 'status': 'installed' if (code == 0 and found) else 'failed',
                         'code': code, 'output': out, 'path': found})
 
-    if args.apply and not args.no_scan and any(r['status'] == 'installed' for r in results):
+    if args.apply and args.scan and any(r['status'] == 'installed' for r in results):
         inventory = os.path.join(args.agent, 'seep-inventory', 'tool_inventory.py')
         if os.path.isfile(inventory):
             code, out = run([sys.executable, '-I', inventory, '--data-root', args.agent,
