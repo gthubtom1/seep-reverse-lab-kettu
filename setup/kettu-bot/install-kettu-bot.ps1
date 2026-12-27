@@ -39,11 +39,12 @@ $Repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
 # 否则 mcp-kit 的 {tools} 会展开成空串。
 if (-not [string]::IsNullOrWhiteSpace($ToolsDir)) {
     $env:SEEP_TOOLS_DIR = (Resolve-Path -LiteralPath $ToolsDir -ErrorAction Stop).Path
-    try { [Environment]::SetEnvironmentVariable('SEEP_TOOLS_DIR', $env:SEEP_TOOLS_DIR, 'User') } catch { }
 } elseif (-not $env:SEEP_TOOLS_DIR -or [string]::IsNullOrWhiteSpace($env:SEEP_TOOLS_DIR)) {
     $env:SEEP_TOOLS_DIR = if ($env:OS -eq 'Windows_NT') { 'D:/Tools' } else { (Join-Path $HOME 'tools') }
-    try { [Environment]::SetEnvironmentVariable('SEEP_TOOLS_DIR', $env:SEEP_TOOLS_DIR, 'User') } catch { }
 }
+# 只对本次安装生效，不写用户环境：测试/临时目录会把全局变量污染成 tmp 路径，
+# 之后所有 MCP（ghidra/x64dbg）都去那里找目标文件，表现为“连不上/超时”。
+Write-Info "工具目录（本次安装）: $env:SEEP_TOOLS_DIR（未写入用户环境；需长期生效请自行设系统变量）"
 if (-not $PSBoundParameters.ContainsKey('AgentDir')) {
     $AgentDir = if ($env:SEEP_AGENT_DIR) { $env:SEEP_AGENT_DIR }
                 elseif ($env:PI_CODING_AGENT_DIR) { $env:PI_CODING_AGENT_DIR }

@@ -28,6 +28,8 @@
 | 4 | `powershell -NoProfile -ExecutionPolicy Bypass -File ./setup/kettu-bot/sync-role.ps1 -BotHandle seep-orig`。脚本写不了 `bots` 目录时，改用 `-PrintRole` 输出角色正文，整段粘贴到 Bot 的角色说明框。 |
 | 5 | 验收：`python -IB fork/accept.py` 退出 0（源码层）；`python -I <agent>/seep-inventory/tool_inventory.py --data-root <agent> list` 有 `radare2`/`jadx`/`apktool`；新开一个会话确认技能与 MCP 可见。 |
 
+工具目录用 `-ToolsDir` 或 `SEEP_TOOLS_DIR` 指定，**只对本次安装生效，不写入用户环境**（避免测试或临时目录污染全局，导致 MCP 找不到目标）；要长期生效请自行设系统变量。
+
 **套件说明（6 个 MCP 的来源）**：安装器探测到 Ghidra / x64dbg 目录后，自动把 `ghidra`、`x64dbg` 并入服务清单（Pi 的 `mcp.json` 与 Kettu 的 add 文件同源）。x64dbg 的 MCP 插件随仓库分发（`Tool/mcp/Tool/safe/x64dbg-mcp/`），安装器会复制到 `x64dbg\release\x64\plugins\`、生成回环配置并注册登录自启；Ghidra 首次使用前把目标路径写进 `D:\Tools\ghidra_target.txt`，**换目标后新开会话**（服务按目标分端口，不会串旧目标）。IDA 走 **idalib 无界面模式**：安装器装上 IDA 自带的 `idapro` 轮子并注册 `idalib_supervisor`，调用时自动拉起 worker，**不需要打开 IDA、不需要点插件**；用法是先 `idb_open`，之后每次调用带 `database=<session_id>`。
 
 不需要联网的说明只对仓库内已有归档成立：`Tool/mcp/Tool/safe/*` 下的 `node_modules.zip`、`venv.zip` 与各 jar 已随仓库提交，安装器校验后直接解压并就地构建。
