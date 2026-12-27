@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""Ghidra MCP 的 stdio 代理：转发到常驻的 pyghidra-mcp HTTP 端点，端点没起时自动拉起。
+
+用法（MCP 客户端调用）：
+    python Tool/scripts/ghidra_mcp_proxy.py
+"""
+
+import json
+import os
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+TOOLS = os.environ.get('SEEP_TOOLS_DIR') or ('D:/Tools' if os.name == 'nt' else os.path.expanduser('~/tools'))
+HERE = os.path.dirname(os.path.abspath(__file__))
+SERVE = os.path.join(HERE, 'ghidra_serve.py')
+PORT = int(os.environ.get('SEEP_GHIDRA_MCP_PORT') or 8000)
+URL = 'http://127.0.0.1:%d/mcp' % PORT
+HEADERS = {'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream'}
+
+
+def alive():
+    req = urllib.request.Request(URL, data=b'{"jsonrpc":"2.0","id":0,"method":"ping"}', headers=HEADERS)
+    try:
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            return resp.status < 500
+    except urllib.error.HTTPError as exc:
+        return exc.code < 500
+    except OSError:
+        return False
+
+
+def ensure():
+    if alive():
+        return True
+    try:
+        subprocess.run([sys.executable, SERVE, '--port', str(PORT), '--wait', '120'],
+                       timeout=150, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    for _ in range(15):
+        if alive():
+            return True
+        time.sleep(1)
+    return False
+
+
+def forward(payload):
+    req = urllib.request.Request(URL, data=payload, headers=HEADERS)
+    with urllib.request.urlopen(req, timeout=600) as resp:
+        ctype = resp.headers.get('Content-Type', '')
+        body = resp.read().decode('utf-8', 'replace')
+    if 'text/event-stream' in ctype or body.lstrip().startswith('event:'):
+        data = [line[5:].strip() for line in body.splitlines() if line.startswith('data:')]
+        body = data[-1] if data else ''
+    return body
+
+
+def main():
+    ensure()
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            body = forward(line.encode('utf-8'))
+        except urllib.error.HTTPError as exc:
+            body = json.dumps({'jsonrpc': '2.0', 'id': None,
+                               'error': {'code': -32000, 'message': 'HTTP %d: %s' % (exc.code, exc.reason)}})
+        except (urllib.error.URLError, OSError) as exc:
+            body = json.dumps({'jsonrpc': '2.0', 'id': None,
+                               'error': {'code': -32000, 'message': str(exc)}})
+        if body:
+            sys.stdout.write(body.strip() + '\n')
+            sys.stdout.flush()
+
+
+if __name__ == '__main__':
+    main()

@@ -1864,6 +1864,31 @@
         "method": "first-add"
       },
       "remove_when": "插件改为无需鉴权，或宿主原生支持从文件读取 header 时。"
+    },
+    {
+      "id": "GHIDRA-HTTP",
+      "purpose": "Ghidra MCP 改为常驻 HTTP + stdio 代理：避免客户端等 JVM 启动被判超时；端点没起时代理自动拉起。",
+      "owner": "fork 维护者",
+      "paths": [
+        "Tool/scripts/ghidra_serve.py",
+        "Tool/scripts/ghidra_mcp_proxy.py"
+      ],
+      "upstream_dependencies": [
+        {
+          "path": "setup/tool-registry.json",
+          "kind": "file",
+          "trigger": "Ghidra 探测路径变化时复核"
+        }
+      ],
+      "acceptance": [
+        "ghidra_serve.py --target <bin> 在 120 秒内让 8000 端口就绪。",
+        "代理转发 initialize/tools/list 成功（tools/list 返回工具清单）。",
+        "端点未运行时代理会调用 serve 脚本自启。"
+      ],
+      "introduction": {
+        "method": "first-add"
+      },
+      "remove_when": "宿主支持启动等待，或改为纯 CLI 调用时。"
     }
   ]
 }
