@@ -389,10 +389,34 @@ function Get-KettuMcpServices {
         if (-not [string]::IsNullOrWhiteSpace($idaRoot) -and
             ((Test-Path -LiteralPath (Join-Path $idaRoot 'ida.exe')) -or (Test-Path -LiteralPath (Join-Path $idaRoot 'ida64.exe'))) ) {
             Write-Info "检测到 IDA：$idaRoot"
+            # 仍执行一次官方 IDA 安装脚本（插件 + 旧配置），保持 -SkipDeps 契约与 GUI 用户可用；
+            # 但它的 mcp.json 输出重定向到临时目录，Pi 侧只走我们下面的 idalib 条目。
+            $idaInstall = Join-Path (Join-Path $Repo 'setup') 'install-ida.ps1'
+            if (Test-Path -LiteralPath $idaInstall) {
+                $tmpAgent = Join-Path $env:TEMP ("seep-kettu-ida-" + [guid]::NewGuid().ToString('N'))
+                New-Item -ItemType Directory -Path $tmpAgent -Force | Out-Null
+                $savedAgent = $env:SEEP_AGENT_DIR
+                try {
+                    $env:SEEP_AGENT_DIR = $tmpAgent
+                    [IO.File]::WriteAllText((Join-Path $tmpAgent 'mcp.json'), '{"mcpServers":{}}', (New-Object Text.UTF8Encoding $false))
+                    & $idaInstall -IdaRoot $idaRoot -SkipPip:$SkipDeps 2>&1 | ForEach-Object { Write-Info "$_" }
+                } catch {
+                    Write-Warn "IDA 插件安装脚本失败（idalib 模式不受影响）：$($_.Exception.Message)"
+                } finally {
+                    $env:SEEP_AGENT_DIR = $savedAgent
+                    Remove-Item -LiteralPath $tmpAgent -Recurse -Force -ErrorAction SilentlyContinue
+                }
+            }
             $rootPointer = Join-Path $env:SEEP_TOOLS_DIR 'ida_root.txt'
             if (-not (Test-Path -LiteralPath $rootPointer)) {
-                [IO.File]::WriteAllText($rootPointer, $idaRoot, (New-Object Text.UTF8Encoding $false))
-                Write-Ok "已登记 IDA 安装目录：$rootPointer"
+                try {
+                    $toolsRoot = Split-Path -Parent $rootPointer
+                    if (-not (Test-Path -LiteralPath $toolsRoot)) { New-Item -ItemType Directory -Path $toolsRoot -Force | Out-Null }
+                    [IO.File]::WriteAllText($rootPointer, $idaRoot, (New-Object Text.UTF8Encoding $false))
+                    Write-Ok "已登记 IDA 安装目录：$rootPointer"
+                } catch {
+                    Write-Warn "IDA 目录登记失败（不影响 MCP）：$($_.Exception.Message)"
+                }
             }
             # 无界面 idalib 模式：不弹 IDA 窗口、不需要点插件；引擎自带 worker 管理。
             $wheel = Get-ChildItem -LiteralPath (Join-Path $idaRoot 'idalib/python') -Filter 'idapro-*.whl' -ErrorAction SilentlyContinue | Select-Object -First 1
